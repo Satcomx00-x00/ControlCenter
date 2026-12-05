@@ -185,10 +185,10 @@ impl Pty for WinPty {
         if let Some(h) = self.hpcon.lock().unwrap().take() {
             unsafe { ClosePseudoConsole(h) };
         }
-        if let Some((token, hprofile)) = self.profile.lock().unwrap().take() {
-            if hprofile != 0 {
-                unsafe { UnloadUserProfile(token.0, hprofile as HANDLE) };
-            }
+        if let Some((token, hprofile)) = self.profile.lock().unwrap().take()
+            && hprofile != 0
+        {
+            unsafe { UnloadUserProfile(token.0, hprofile as HANDLE) };
         }
         code
     }
@@ -240,10 +240,10 @@ pub fn spawn(creds: Option<&Credentials>, cols: u16, rows: u16) -> io::Result<Sp
             })
         }
         Err(err) => {
-            if let Some(token) = &token {
-                if !hprofile.is_null() {
-                    unsafe { UnloadUserProfile(token.0, hprofile) };
-                }
+            if let Some(token) = &token
+                && !hprofile.is_null()
+            {
+                unsafe { UnloadUserProfile(token.0, hprofile) };
             }
             Err(err)
         }

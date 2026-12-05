@@ -325,11 +325,10 @@ impl Db {
             let mut out = Vec::new();
             for row in rows {
                 let (id, text) = row?;
-                if words.iter().all(|w| text.contains(w.as_str())) {
-                    if let Ok(id) = id.parse() {
+                if words.iter().all(|w| text.contains(w.as_str()))
+                    && let Ok(id) = id.parse() {
                         out.push(id);
                     }
-                }
             }
             Ok(out)
         })

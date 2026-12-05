@@ -5,6 +5,11 @@ use std::{collections::HashMap, sync::Arc};
 use cc_proto::{AgentId, FilesServerMessage, Metrics, ServerMessage, SessionId, TermServerMessage};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
+/// Session id -> (owning agent, UI sink).
+type Routes<M> = Arc<RwLock<HashMap<SessionId, (AgentId, mpsc::Sender<M>)>>>;
+/// Agent -> (number of viewers, fan-out channel).
+type Watchers = Arc<RwLock<HashMap<AgentId, (usize, broadcast::Sender<Metrics>)>>>;
+
 #[derive(Clone)]
 pub struct AgentHandle {
     /// Unique per connection, so a stale connection cannot unregister a newer one.
@@ -16,11 +21,11 @@ pub struct AgentHandle {
 pub struct Hub {
     agents: Arc<RwLock<HashMap<AgentId, AgentHandle>>>,
     /// Terminal session -> (agent, UI sink).
-    sessions: Arc<RwLock<HashMap<SessionId, (AgentId, mpsc::Sender<TermServerMessage>)>>>,
+    sessions: Routes<TermServerMessage>,
     /// File session -> (agent, UI sink).
-    files: Arc<RwLock<HashMap<SessionId, (AgentId, mpsc::Sender<FilesServerMessage>)>>>,
+    files: Routes<FilesServerMessage>,
     /// Live metrics per agent: (number of viewers, fan-out channel).
-    metrics: Arc<RwLock<HashMap<AgentId, (usize, broadcast::Sender<Metrics>)>>>,
+    metrics: Watchers,
 }
 
 impl Hub {

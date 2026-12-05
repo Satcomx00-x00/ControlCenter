@@ -452,13 +452,11 @@ async fn metrics_session(
         .await;
     }
     let (mut rx, first) = state.hub.watch_metrics(agent_id).await;
-    if first {
-        if let Some(agent) = state.hub.agent(agent_id).await {
-            let _ = agent
-                .tx
-                .send(ServerMessage::MetricsWatch { on: true })
-                .await;
-        }
+    if first && let Some(agent) = state.hub.agent(agent_id).await {
+        let _ = agent
+            .tx
+            .send(ServerMessage::MetricsWatch { on: true })
+            .await;
     }
     let result = async {
         loop {
@@ -477,13 +475,13 @@ async fn metrics_session(
         anyhow::Ok(())
     }
     .await;
-    if state.hub.unwatch_metrics(agent_id).await {
-        if let Some(agent) = state.hub.agent(agent_id).await {
-            let _ = agent
-                .tx
-                .send(ServerMessage::MetricsWatch { on: false })
-                .await;
-        }
+    if state.hub.unwatch_metrics(agent_id).await
+        && let Some(agent) = state.hub.agent(agent_id).await
+    {
+        let _ = agent
+            .tx
+            .send(ServerMessage::MetricsWatch { on: false })
+            .await;
     }
     result
 }

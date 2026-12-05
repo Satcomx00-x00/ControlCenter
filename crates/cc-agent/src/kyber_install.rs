@@ -52,6 +52,7 @@ async fn download(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // one field per install-order value
 pub async fn install(
     dir: &Path,
     version: &str,
