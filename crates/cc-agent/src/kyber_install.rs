@@ -6,51 +6,10 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::Context;
-use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
-use tokio_tungstenite::tungstenite::Message;
 
 use crate::state::State;
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-
-/// Downloads the installer into `dest`, checking size and SHA-256.
-async fn download(
-    state: &State,
-    path: &str,
-    dest: &Path,
-    sha256: &str,
-    size: u64,
-) -> anyhow::Result<()> {
-    let mut ws = crate::conn::connect_path(&state.server, &state.ca_fingerprint, path).await?;
-    let mut file = tokio::fs::File::create(dest)
-        .await
-        .with_context(|| format!("creating {}", dest.display()))?;
-    let mut hasher = Sha256::new();
-    let mut got = 0u64;
-    while let Some(frame) = ws.next().await {
-        match frame? {
-            Message::Binary(chunk) => {
-                got += chunk.len() as u64;
-                anyhow::ensure!(got <= size, "download is larger than announced");
-                hasher.update(&chunk);
-                file.write_all(&chunk).await?;
-            }
-            Message::Close(_) => break,
-            _ => {}
-        }
-    }
-    file.flush().await?;
-    drop(file);
-    anyhow::ensure!(got == size, "download incomplete ({got} of {size} bytes)");
-    let actual = hex::encode(hasher.finalize());
-    anyhow::ensure!(
-        actual.eq_ignore_ascii_case(sha256),
-        "installer SHA-256 mismatch (got {actual})"
-    );
-    Ok(())
-}
 
 #[allow(clippy::too_many_arguments)] // one field per install-order value
 pub async fn install(
@@ -75,7 +34,11 @@ pub async fn install(
 
     progress(Some(format!("downloading Kyber {version}")));
     let installer = dir.join("kyber-installer.exe");
-    download(&state, download_path, &installer, sha256, size).await?;
+    let actual = crate::conn::download(&state, download_path, &installer, size).await?;
+    anyhow::ensure!(
+        actual.eq_ignore_ascii_case(sha256),
+        "installer SHA-256 mismatch (got {actual})"
+    );
 
     if cfg!(feature = "dev-kyber") {
         let _ = tokio::fs::remove_file(&installer).await;

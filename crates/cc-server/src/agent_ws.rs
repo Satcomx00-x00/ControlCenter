@@ -155,6 +155,20 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
         drop(old);
     }
 
+    // Runs another version than the pinned one: offer the update now, and
+    // check again every minute (a version pinned while connected).
+    let updates = async {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Some(msg) = crate::agent_pkg::offer(&state, agent_id, &info) {
+                tx.send(msg).await?;
+            }
+        }
+        #[allow(unreachable_code)]
+        anyhow::Ok(())
+    };
+
     // Viewers may already be waiting (agent reconnected).
     if state.hub.metrics_watched(agent_id).await {
         tx.send(ServerMessage::MetricsWatch { on: true }).await?;
@@ -249,6 +263,15 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
                 AgentMessage::Inventory(inventory) => {
                     state.db.agent_inventory(agent_id, &inventory)?
                 }
+                AgentMessage::UpdateFailed { version, error } => {
+                    tracing::warn!(%agent_id, %version, %error, "agent update failed");
+                    state.db.audit(
+                        "server",
+                        "agent.update.failed",
+                        Some(&agent_id.to_string()),
+                        Some(&format!("{version}: {error}")),
+                    );
+                }
                 AgentMessage::Hello { .. } | AgentMessage::Enroll { .. } => {
                     tracing::warn!(%agent_id, "ignoring repeated handshake message");
                 }
@@ -260,6 +283,7 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
     let result = tokio::select! {
         r = writer => r,
         r = reader => r,
+        r = updates => r,
     };
     state.hub.unregister(agent_id, conn_id).await;
     let _ = state.db.touch_agent(agent_id);

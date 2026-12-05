@@ -1,0 +1,2 @@
+*.minisig text eol=lf
+*.bin binary

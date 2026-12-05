@@ -1,3 +1,4 @@
+mod agent_pkg;
 mod agent_ws;
 mod api;
 mod auth;
@@ -76,6 +77,21 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Download a Control Center release's agent update files (GitHub, or
+    /// --from DIR), check their signatures and pin that version: connected
+    /// agents running another version update themselves.
+    AgentFetch {
+        /// Version without the leading "v", e.g. 0.2.0.
+        version: String,
+        /// Read update-<target>.bin(.minisig) from this directory instead of GitHub.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Pin without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Stop offering agent updates.
+    AgentUnpin,
     /// Run the server.
     Serve,
 }
@@ -89,6 +105,7 @@ pub struct AppState {
     pub pki: Arc<Pki>,
     pub oidc: Arc<oidc::OidcKeys>,
     pub downloads: kyber_pkg::Downloads,
+    pub update_attempts: agent_pkg::Attempts,
 }
 
 fn open(config: &Config) -> anyhow::Result<(Db, Pki)> {
@@ -218,6 +235,46 @@ async fn main() -> anyhow::Result<()> {
                 println!("discarded");
             }
         }
+        Cmd::AgentFetch { version, from, yes } => {
+            let config = load_config(&cli.config)?;
+            let data_dir = config.data_dir.clone();
+            let v = version.trim_start_matches('v').to_string();
+            let pinned = tokio::task::spawn_blocking(move || {
+                agent_pkg::fetch(&data_dir, &v, from.as_deref(), None)
+            })
+            .await??;
+            let mut targets: Vec<_> = pinned.targets.keys().cloned().collect();
+            targets.sort();
+            println!(
+                "agent {}: {} targets ({})",
+                pinned.version,
+                targets.len(),
+                targets.join(", ")
+            );
+            let ok = yes || {
+                print!("pin this version? connected agents will update [y/N] ");
+                use std::io::Write;
+                std::io::stdout().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line.trim().eq_ignore_ascii_case("y")
+            };
+            if ok {
+                agent_pkg::pin(&config.data_dir, &pinned)?;
+                let (db, _) = open(&config)?;
+                db.audit("cli", "agent.pin", None, Some(&pinned.version));
+                println!("pinned; connected agents update within a minute");
+            } else {
+                println!("not pinned");
+            }
+        }
+        Cmd::AgentUnpin => {
+            let config = load_config(&cli.config)?;
+            agent_pkg::unpin(&config.data_dir)?;
+            let (db, _) = open(&config)?;
+            db.audit("cli", "agent.unpin", None, None);
+            println!("agent updates disabled");
+        }
         Cmd::Serve => serve(load_config(&cli.config)?).await?,
     }
     Ok(())
@@ -241,6 +298,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         pki: Arc::new(pki),
         oidc: Arc::new(oidc::OidcKeys::load_or_create(&config.data_dir)?),
         downloads: kyber_pkg::Downloads::default(),
+        update_attempts: agent_pkg::Attempts::default(),
     };
     tracing::info!(issuer = %config.external_url(), "OIDC issuer for Kyber controllers");
 

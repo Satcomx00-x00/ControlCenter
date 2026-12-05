@@ -3,7 +3,7 @@
 Remote administration for Windows, Linux and macOS, written in Rust, with remote desktop through
 [Kyber](https://kyber-27201e.gitlab.io/docs/). See [docs/DESIGN.md](docs/DESIGN.md).
 
-Status: **steps 1 to 4 are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics, a searchable inventory and tags. There is no UI yet.
+Status: **steps 1 to 5 are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics, a searchable inventory, tags, and signed releases with agent self-update. There is no UI yet.
 
 ## Quick start (development)
 
@@ -43,6 +43,21 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `GET /ca.pem` | the server's CA (install it on operator devices) |
 | `GET /agent/ws` | agent connection |
 
+## Install
+
+```sh
+# agent (any OS); then, as admin/root:
+mise use -g "github:Satcomx00-x00/ControlCenter[matching=cc-agent]"
+cc-agent install --server https://<server>:8443 --token <cc-server token-create>
+
+# server (Linux): download cc-server-<v>-<target>.tar.gz from the releases page
+cc-server init --name <server name or VPN IP>
+cc-server agent-fetch <version>     # pin the agent version: connected agents update themselves
+```
+
+Every release file has a `.minisig` signature. Check it with
+`minisign -Vm <file> -P RWTP2Er4DG1fNJ9deIwZkNgnBMxIRgV+LS64gLZ7kiUBXWYUlOLl7KcM`.
+
 ## Building release agents
 
 Agents are single self-contained files (see [docs/DESIGN.md](docs/DESIGN.md#agent-binaries-no-dependencies)).
@@ -65,6 +80,8 @@ uv run --with websockets scripts/e2e.py . <empty work dir>
 # desktop flow on a copy of the local kyber_config.toml (needs openssl in PATH)
 cargo build -p cc-agent --features dev-shell,dev-kyber --target-dir target/devshell
 uv run --with websockets --with pyjwt --with cryptography scripts/e2e_desktop.py . <empty work dir>
+# agent self-update (needs the release secret key and minisign in PATH; see the script header)
+uv run --with psutil scripts/e2e_update.py . <empty work dir>
 # step 3: inventory + search, live metrics, file sessions (EXPECT_REFUSE=1 AGENT_BIN=<release-like agent>: wrong password refused)
 uv run --with websockets scripts/e2e_step3.py . <empty work dir>
 ```

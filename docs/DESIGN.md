@@ -71,8 +71,19 @@ only the pinned CA, so it never reads the system certificate store.
 ## Distribution and updates
 
 - GitHub releases from `Satcomx00-x00/ControlCenter` (a public repository).
-- Agent setup: `mise use -g github:Satcomx00-x00/ControlCenter`, then run `cc-agent install --server URL --token T` once as admin. That enrolls the machine, copies the binary to a fixed system path and registers a service.
-- Updates: the server pins a version. Agents download it from the GitHub release, check its **minisign** signature against a public key built into the agent, swap the binary and restart.
+- Agent setup: `mise use -g "github:Satcomx00-x00/ControlCenter[matching=cc-agent]"`, then run `cc-agent install --server URL --token T` once as admin. That enrolls the machine, copies the binary to a fixed system path and registers a service. mise picks the archive for the OS, CPU and C library (glibc 2.17 build or static musl build on Linux).
+- Releases: `.github/workflows/release.yml` runs on a `v*` tag that matches the crate version. It builds:
+  - the agent for Windows, glibc and musl Linux, and macOS, each on x64 and arm64;
+  - the server for Linux x64 and arm64.
+
+  It then signs every file with minisign and publishes a GitHub release. The assets are `cc-agent-<v>-<target>.{zip,tar.gz}` (for mise), `cc-server-<v>-<target>.tar.gz`, raw `update-<target>.bin` agent binaries for self-update, and a `.minisig` for each file. A manual run builds and signs but publishes nothing.
+- Signing: every `update-<target>.bin` has the trusted comment `cc-agent <version> <target>`. The public key is built into the server and the agents (`cc_proto::release::PUBLIC_KEY`), and the secret key is the `MINISIGN_SECRET_KEY` GitHub Actions secret. A file is accepted only if its signature is valid **and** its comment names exactly the version and target expected, so a valid signature cannot be replayed onto another version or platform.
+- Updates: the admin runs `cc-server agent-fetch <version>`. The server downloads the release's update binaries (or reads `--from DIR`, for offline installs), verifies them, keeps them and pins the version; `cc-server agent-unpin` stops offering updates. Every agent running another version is offered the update on connect, and again every minute if the pin changes while it is connected. The same version is offered to the same agent at most once an hour, so a failing update cannot loop. The agent downloads the file from the server over its CA-pinned connection, using a single-use link (machines need no internet access), and checks the signature again with its own built-in key. It then swaps the binary and restarts:
+  - Unix: an atomic rename, then exec in place (same PID for systemd and launchd).
+  - Windows: rename the running `.exe` aside and put the new file in place. The service then exits without reporting "stopped", so the service manager's failure actions start the new binary; a foreground agent starts its successor itself.
+
+  Failures are reported back (`agent.update.failed` in the audit log), and the old binary keeps running.
+- Logs: Linux uses journald (stderr). The Windows service writes `%ProgramData%\cc-agent\logs\agent.log`, rotated at 10 MiB with one older file kept. macOS writes `/Library/Logs/cc-agent.log`.
 - Releases also carry the Tauri desktop builds and a signed Android APK. iOS comes later.
 
 ## Roadmap
@@ -82,7 +93,7 @@ only the pinned CA, so it never reads the system certificate store.
    2b. ✅ Kyber silent install on Windows, operator-triggered (server-pinned installer)
 3. ✅ File transfer, inventory, live metrics
 4. ✅ Tags
-5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)
+5. ✅ Updates and release CI (signed releases, server-relayed self-update, service logging)
 6. Leptos UI, Tauri and Android packaging (a minimal web UI may come earlier)
 
 ## Known limits (v1)

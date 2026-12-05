@@ -118,6 +118,7 @@ pub fn install(state_dir: &Path) -> anyhow::Result<()> {
   <key>ProgramArguments</key><array><string>{exe_s}</string><string>run</string><string>--dir</string><string>{dir}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/cc-agent.log</string>
 </dict></plist>
 "#
         );

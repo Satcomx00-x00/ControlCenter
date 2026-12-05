@@ -4,11 +4,13 @@ mod files;
 mod kyber;
 mod kyber_install;
 mod kyber_setup;
+mod logfile;
 mod service;
 mod shell;
 mod state;
 mod sysmon;
 mod tls;
+mod update;
 
 use std::path::PathBuf;
 
@@ -70,6 +72,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let dir = cli.dir.unwrap_or_else(state::default_dir);
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    update::init();
 
     #[cfg(unix)]
     if matches!(cli.cmd, Cmd::FilesWorker) {
@@ -78,8 +81,24 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(windows)]
     if matches!(cli.cmd, Cmd::Service) {
-        // TODO(step 5): log to a file; a service has no console.
-        init_logging();
+        // A service has no console: log to <dir>/logs/agent.log.
+        update::AS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        match logfile::LogFile::open(&dir) {
+            Ok(file) => tracing_subscriber::fmt()
+                .with_writer(file)
+                .with_ansi(false)
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| "info".into()),
+                )
+                .init(),
+            Err(_) => init_logging(),
+        }
+        tracing::info!(
+            version = update::VERSION,
+            target = update::TARGET,
+            "service starting"
+        );
         return service::win::run(dir);
     }
 

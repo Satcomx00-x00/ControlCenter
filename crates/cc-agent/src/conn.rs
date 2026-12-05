@@ -39,7 +39,8 @@ pub fn machine_info() -> MachineInfo {
         os,
         os_version: os_version(),
         arch: std::env::consts::ARCH.to_string(),
-        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+        agent_version: crate::update::VERSION.to_string(),
+        target: crate::update::TARGET.to_string(),
     }
 }
 
@@ -88,6 +89,40 @@ fn os_version() -> String {
 
 async fn connect(server: &str, ca_fingerprint: &str) -> anyhow::Result<Ws> {
     connect_path(server, ca_fingerprint, "/agent/ws").await
+}
+
+/// Downloads a file the server streams as binary frames over a WebSocket at
+/// `path` into `dest`. Checks the size; returns the SHA-256 (hex).
+pub async fn download(
+    state: &State,
+    path: &str,
+    dest: &std::path::Path,
+    size: u64,
+) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    let mut ws = connect_path(&state.server, &state.ca_fingerprint, path).await?;
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .with_context(|| format!("creating {}", dest.display()))?;
+    let mut hasher = Sha256::new();
+    let mut got = 0u64;
+    while let Some(frame) = ws.next().await {
+        match frame? {
+            Message::Binary(chunk) => {
+                got += chunk.len() as u64;
+                anyhow::ensure!(got <= size, "download is larger than announced");
+                hasher.update(&chunk);
+                file.write_all(&chunk).await?;
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    file.flush().await?;
+    drop(file);
+    anyhow::ensure!(got == size, "download incomplete ({got} of {size} bytes)");
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// WebSocket to `path` on the server, trusting only the pinned CA.
@@ -357,6 +392,30 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
                     files.request(session, id, op).await
                 }
                 ServerMessage::FilesClose { session } => files.close(session),
+                ServerMessage::AgentUpdate {
+                    version,
+                    size,
+                    signature,
+                    download_path,
+                } => {
+                    let (dir, out) = (dir.to_path_buf(), out_tx.clone());
+                    tokio::spawn(async move {
+                        tracing::info!(%version, "update requested by the server");
+                        // Returns only on failure: success restarts the process.
+                        if let Err(err) =
+                            crate::update::apply(&dir, &version, size, &signature, &download_path)
+                                .await
+                        {
+                            tracing::warn!(%version, "update failed: {err:#}");
+                            let _ = out
+                                .send(AgentMessage::UpdateFailed {
+                                    version,
+                                    error: format!("{err:#}"),
+                                })
+                                .await;
+                        }
+                    });
+                }
                 ServerMessage::MetricsWatch { on } => {
                     let _ = metrics_on.send(on);
                 }

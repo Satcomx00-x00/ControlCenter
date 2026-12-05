@@ -1,0 +1,176 @@
+# Builds the agent for every platform and the server for Linux, signs every
+# file with minisign, and publishes a GitHub release on a `v*` tag.
+# A manual run (workflow_dispatch) builds and signs but publishes nothing.
+#
+# Secrets: MINISIGN_SECRET_KEY = the content of the release secret key file
+# (the public half is cc_proto::release::PUBLIC_KEY).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/cc-agent/Cargo.toml | head -1)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag=${GITHUB_REF_NAME#v}
+            if [[ "$tag" != "$crate" ]]; then
+              echo "::error::tag v$tag does not match cc-agent version $crate"; exit 1
+            fi
+          fi
+          echo "version=$crate" >> "$GITHUB_OUTPUT"
+
+  agent:
+    needs: version
+    name: agent ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest }
+          # glibc 2.17 baseline (zigbuild suffix), libpam loaded at runtime
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, zig: ".2.17" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest, zig: ".2.17" }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: "" }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: "" }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: build
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo zigbuild --release --locked -p cc-agent --target ${{ matrix.target }}${{ matrix.zig }}
+          else
+            cargo build --release --locked -p cc-agent --target ${{ matrix.target }}
+          fi
+      - name: package
+        shell: bash
+        run: |
+          v=${{ needs.version.outputs.version }}
+          t=${{ matrix.target }}
+          ext=""; [[ $t == *windows* ]] && ext=".exe"
+          mkdir -p dist pkg
+          cp "target/$t/release/cc-agent$ext" "pkg/cc-agent$ext"
+          cp "target/$t/release/cc-agent$ext" "dist/update-$t.bin"
+          if [[ $t == *windows* ]]; then
+            (cd pkg && 7z a -tzip "../dist/cc-agent-$v-$t.zip" "cc-agent$ext" >/dev/null)
+          else
+            tar -C pkg -czf "dist/cc-agent-$v-$t.tar.gz" cc-agent
+          fi
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.target }}
+          path: dist/*
+
+  server:
+    needs: version
+    name: server ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - run: cargo zigbuild --release --locked -p cc-server --target ${{ matrix.target }}.2.17
+      - name: package
+        run: |
+          v=${{ needs.version.outputs.version }}
+          mkdir -p dist
+          tar -C target/${{ matrix.target }}/release -czf "dist/cc-server-$v-${{ matrix.target }}.tar.gz" cc-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: [version, agent, server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: sign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          v=${{ needs.version.outputs.version }}
+          if [[ -z "$MINISIGN_SECRET_KEY" ]]; then
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; fi
+            echo "::warning::MINISIGN_SECRET_KEY is not set: files are not signed"; exit 0
+          fi
+          sudo apt-get install -y -qq minisign >/dev/null
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/release.key"
+          cd dist
+          for f in *; do
+            case "$f" in
+              # The comment binds the file to its version and target (checked by agents).
+              update-*.bin) t=${f#update-}; t=${t%.bin}; comment="cc-agent $v $t" ;;
+              *) comment="$f" ;;
+            esac
+            minisign -S -s "$RUNNER_TEMP/release.key" -m "$f" -t "$comment" </dev/null
+          done
+          rm -f "$RUNNER_TEMP/release.key"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: dist/*
+      - name: publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Control Center $GITHUB_REF_NAME" --generate-notes

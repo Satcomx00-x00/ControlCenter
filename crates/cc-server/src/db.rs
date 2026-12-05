@@ -468,6 +468,7 @@ mod migration_tests {
             os_version: "1".into(),
             arch: "x86_64".into(),
             agent_version: "0".into(),
+            target: String::new(),
         };
         db.insert_agent(id, "hash", &info).unwrap();
         let inv = Inventory {

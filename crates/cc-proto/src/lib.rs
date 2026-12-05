@@ -43,6 +43,9 @@ pub struct MachineInfo {
     pub os_version: String,
     pub arch: String,
     pub agent_version: String,
+    /// Rust target triple of the agent binary (picks the update file).
+    #[serde(default)]
+    pub target: String,
 }
 
 /// Whether a graphical session exists that Kyber can stream.
@@ -163,6 +166,11 @@ pub enum AgentMessage {
     Metrics(Metrics),
     /// Hardware / OS / software snapshot. Sent after connecting and when it changes.
     Inventory(Inventory),
+    /// An `AgentUpdate` could not be applied (the agent keeps running its version).
+    UpdateFailed {
+        version: String,
+        error: String,
+    },
     Pong,
 }
 
@@ -237,7 +245,78 @@ pub enum ServerMessage {
     MetricsWatch {
         on: bool,
     },
+    /// Replace the agent binary with `version`: download it over a WebSocket at
+    /// `download_path`, check `signature` (minisign, see `release`) and restart.
+    AgentUpdate {
+        version: String,
+        size: u64,
+        signature: String,
+        download_path: String,
+    },
     Ping,
+}
+
+// ----- signed releases -----
+
+/// Release signing (minisign). CI signs every update binary with the trusted
+/// comment `cc-agent <version> <target>`; agents and the server accept a file
+/// only if the signature is valid for this key AND the comment names exactly
+/// the version and target they expect, so a valid signature cannot be replayed
+/// for another version or platform.
+pub mod release {
+    use minisign_verify::{PublicKey, Signature};
+
+    /// Public half of the release signing key.
+    pub const PUBLIC_KEY: &str = "RWTP2Er4DG1fNJ9deIwZkNgnBMxIRgV+LS64gLZ7kiUBXWYUlOLl7KcM";
+
+    /// GitHub releases of the project.
+    pub const RELEASES_URL: &str =
+        "https://github.com/Satcomx00-x00/ControlCenter/releases/download";
+
+    /// Agent targets built by the release workflow.
+    pub const AGENT_TARGETS: &[&str] = &[
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+
+    /// Release asset name of the raw agent binary for `target`.
+    pub fn update_asset(target: &str) -> String {
+        format!("update-{target}.bin")
+    }
+
+    pub fn agent_comment(version: &str, target: &str) -> String {
+        format!("cc-agent {version} {target}")
+    }
+
+    /// Checks `data` against a minisign `.minisig` text and the expected comment.
+    pub fn verify(data: &[u8], signature: &str, expected_comment: &str) -> Result<(), String> {
+        verify_with(PUBLIC_KEY, data, signature, expected_comment)
+    }
+
+    pub fn verify_with(
+        key: &str,
+        data: &[u8],
+        signature: &str,
+        expected_comment: &str,
+    ) -> Result<(), String> {
+        let pk = PublicKey::from_base64(key).map_err(|e| format!("bad public key: {e}"))?;
+        let sig = Signature::decode(signature).map_err(|e| format!("bad signature: {e}"))?;
+        pk.verify(data, &sig, false)
+            .map_err(|e| format!("signature check failed: {e}"))?;
+        if sig.trusted_comment() != expected_comment {
+            return Err(format!(
+                "signed for {:?}, expected {expected_comment:?}",
+                sig.trusted_comment()
+            ));
+        }
+        Ok(())
+    }
 }
 
 // ----- files -----
