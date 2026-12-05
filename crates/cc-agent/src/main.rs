@@ -4,6 +4,7 @@ mod files;
 mod kyber;
 mod kyber_install;
 mod kyber_setup;
+#[cfg(windows)]
 mod logfile;
 mod service;
 mod shell;

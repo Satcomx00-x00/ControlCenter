@@ -65,10 +65,10 @@ fn hostname() -> String {
 
 fn os_version() -> String {
     #[cfg(target_os = "linux")]
-    if let Ok(text) = std::fs::read_to_string("/etc/os-release") {
-        if let Some(v) = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")) {
-            return v.trim_matches('"').to_string();
-        }
+    if let Ok(text) = std::fs::read_to_string("/etc/os-release")
+        && let Some(v) = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))
+    {
+        return v.trim_matches('"').to_string();
     }
     #[cfg(target_os = "macos")]
     if let Ok(o) = std::process::Command::new("sw_vers")

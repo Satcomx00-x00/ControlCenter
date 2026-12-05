@@ -25,6 +25,7 @@ pub const TARGET: &str = env!("CC_TARGET");
 static EXE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set when running under the Windows service manager.
+#[cfg(windows)]
 pub static AS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Records the binary path and removes the leftover of a previous update.
