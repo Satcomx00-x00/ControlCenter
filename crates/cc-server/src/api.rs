@@ -91,8 +91,10 @@ pub async fn login(
 
 #[derive(serde::Deserialize)]
 pub struct MachinesQuery {
-    /// Words that must all appear in the machine's info, status or inventory.
+    /// Words that must all appear in the machine's info, status, inventory or tags.
     q: Option<String>,
+    /// Comma-separated tags the machine must all have (case-insensitive).
+    tags: Option<String>,
 }
 
 pub async fn machines(
@@ -105,6 +107,18 @@ pub async fn machines(
     if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
         let hits = state.db.search(q)?;
         list.retain(|m| hits.contains(&m.id));
+    }
+    if let Some(wanted) = query.tags.as_deref() {
+        let wanted: Vec<String> = wanted
+            .split(',')
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        list.retain(|m| {
+            wanted
+                .iter()
+                .all(|w| m.tags.iter().any(|t| t.to_lowercase() == *w))
+        });
     }
     for m in &mut list {
         m.online = online.contains(&m.id);
@@ -484,4 +498,61 @@ async fn metrics_session(
             .await;
     }
     result
+}
+
+/// `PUT /api/machines/{id}/tags`: replaces the machine's tags; returns them.
+pub async fn set_tags(
+    State(state): State<AppState>,
+    Operator(operator): Operator,
+    Path(id): Path<AgentId>,
+    Json(req): Json<cc_proto::SetTagsRequest>,
+) -> Result<Json<cc_proto::SetTagsRequest>, ApiError> {
+    let tags =
+        cc_proto::normalize_tags(&req.tags).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    state
+        .db
+        .machine(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown machine".into()))?;
+    state.db.set_tags(id, &tags)?;
+    state.db.audit(
+        &operator,
+        "tags.set",
+        Some(&id.to_string()),
+        Some(&tags.join(",")),
+    );
+    Ok(Json(cc_proto::SetTagsRequest { tags }))
+}
+
+/// `GET /api/tags`: tags in use with their machine counts.
+pub async fn tags(
+    State(state): State<AppState>,
+    _op: Operator,
+) -> Result<Json<Vec<cc_proto::TagCount>>, ApiError> {
+    Ok(Json(state.db.tag_counts()?))
+}
+
+/// `POST /api/tags/{tag}` `{"add":[ids],"remove":[ids]}`: bulk tagging.
+pub async fn tag_machines(
+    State(state): State<AppState>,
+    Operator(operator): Operator,
+    Path(tag): Path<String>,
+    Json(req): Json<cc_proto::TagMachinesRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let tag = match cc_proto::normalize_tags(std::slice::from_ref(&tag)) {
+        Ok(mut t) if t.len() == 1 => t.remove(0),
+        Ok(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "empty tag".into())),
+        Err(e) => return Err(ApiError(StatusCode::BAD_REQUEST, e)),
+    };
+    let changed = state.db.tag_machines(&tag, &req.add, &req.remove)?;
+    state.db.audit(
+        &operator,
+        "tags.bulk",
+        None,
+        Some(&format!(
+            "tag={tag} add={} remove={} changed={changed}",
+            req.add.len(),
+            req.remove.len()
+        )),
+    );
+    Ok(Json(serde_json::json!({ "changed": changed })))
 }

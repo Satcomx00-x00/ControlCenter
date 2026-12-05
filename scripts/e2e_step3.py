@@ -171,6 +171,24 @@ try:
     st, _ = req("GET", f"/api/machines/{mid}/inventory")
     check("inventory needs login", st == 401)
 
+    # --- tags ---
+    st, r = req("PUT", f"/api/machines/{mid}/tags", {"tags": [" Prod ", "prod", "Paris", ""]}, tok=op)
+    check("tags: set + normalized", st == 200 and r["tags"] == ["Prod", "Paris"], r)
+    st, r = req("PUT", f"/api/machines/{mid}/tags", {"tags": ["a,b"]}, tok=op)
+    check("tags: invalid tag refused", st == 400, r)
+    _, ms = req("GET", "/api/machines", tok=op)
+    check("tags: listed on the machine", ms[0]["tags"] == ["Paris", "Prod"], ms[0].get("tags"))
+    check("tags: filter (case-insensitive, all must match)",
+          len(req("GET", "/api/machines?tags=prod,PARIS", tok=op)[1]) == 1 and req("GET", "/api/machines?tags=prod,lyon", tok=op)[1] == [])
+    check("tags: found by search", len(req("GET", "/api/machines?q=paris", tok=op)[1]) == 1)
+    st, r = req("POST", "/api/tags/kiosk", {"add": [mid, "00000000-0000-0000-0000-000000000000"]}, tok=op)
+    check("tags: bulk add skips unknown machines", st == 200 and r["changed"] == 1, r)
+    st, r = req("GET", "/api/tags", tok=op)
+    check("tags: counts", r == [{"tag": "kiosk", "machines": 1}, {"tag": "Paris", "machines": 1}, {"tag": "Prod", "machines": 1}], r)
+    st, r = req("POST", "/api/tags/KIOSK", {"remove": [mid]}, tok=op)
+    check("tags: bulk remove (case-insensitive)", st == 200 and r["changed"] == 1, r)
+    check("tags: need login", req("GET", "/api/tags")[0] == 401)
+
     asyncio.run(metrics_test(mid, op))
     asyncio.run(files_test(mid, op))
 finally:
@@ -178,6 +196,6 @@ finally:
         p.terminate()
 
 log = open(os.path.join(WORK, "server.log")).read()
-check("audit: file operations", EXPECT_REFUSE or all(a in log for a in ("files.open", "files.write", "files.read", "files.rename", "files.remove", "files.close")))
+check("audit: file operations", EXPECT_REFUSE or all(a in log for a in ("tags.set", "tags.bulk", "files.open", "files.write", "files.read", "files.rename", "files.remove", "files.close")))
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

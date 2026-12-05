@@ -42,6 +42,7 @@ accept, and opens Kyber's web client or native client.
   The audit log records opens, writes, deletes, renames and download starts.
 - **Metrics**: live only, never stored. The agent samples CPU, per-core CPU, memory, swap, load, disks, network rates and process count every 2 s, and only while at least one operator watches (`MetricsWatch` on/off from the server).
 - **Inventory**: hostname, OS, kernel, CPU, memory, disks, network interfaces and installed software. Software comes from the Uninstall registry keys on Windows; dpkg, rpm, pacman or apk on Linux; and `.app` bundles on macOS. The agent sends it on connect and re-checks it every 6 hours, sending only when something changed. The server keeps the latest copy, and `GET /api/machines?q=` matches every word against the info, status and inventory.
+- **Tags**: free-form labels on machines (any text except commas and control characters, up to 64 characters, at most 32 per machine). They are case-insensitive: a duplicate in another case is dropped, and the first spelling is kept. `PUT /api/machines/{id}/tags` replaces a machine's list, and `POST /api/tags/{tag}` `{add, remove}` tags many machines at once. `GET /api/tags` lists tags with their machine counts. `GET /api/machines?tags=a,b` returns the machines that have all the listed tags, and `q=` also searches tags. Tags live on the server only; agents never see them.
 - **Tags**: free-form, with filters by tag, OS, online status and desktop state.
 - **Audit log**: logins, shell open and close, desktop sessions, file operations, Kyber installs and agent updates. Shell contents are not recorded.
 
@@ -81,7 +82,7 @@ only the pinned CA, so it never reads the system certificate store.
 2. ✅ Desktop handoff and Kyber configuration (OIDC provider, controller certificates)
    2b. ✅ Kyber silent install on Windows, operator-triggered (server-pinned installer)
 3. ✅ File transfer, inventory, live metrics
-4. Tags
+4. ✅ Tags
 5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)
 6. Leptos UI, Tauri and Android packaging (a minimal web UI may come earlier)
 

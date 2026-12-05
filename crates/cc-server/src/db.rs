@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS agents (
     last_seen   INTEGER NOT NULL,
     created_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS machine_tags (
+    agent_id TEXT NOT NULL,
+    tag      TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (agent_id, tag)
+);
+CREATE INDEX IF NOT EXISTS machine_tags_tag ON machine_tags (tag);
 CREATE TABLE IF NOT EXISTS desktop_sessions (
     id           TEXT PRIMARY KEY,
     refresh_hash TEXT NOT NULL UNIQUE,
@@ -230,9 +236,92 @@ impl Db {
                     last_seen,
                     remote_addr,
                     status: status.and_then(|s| serde_json::from_str(&s).ok()),
+                    tags: Vec::new(),
                 });
             }
+            let mut stmt = c.prepare("SELECT agent_id, tag FROM machine_tags ORDER BY tag COLLATE NOCASE")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, tag) = row?;
+                if let Some(m) = out.iter_mut().find(|m| m.id.to_string() == id) {
+                    m.tags.push(tag);
+                }
+            }
             Ok(out)
+        })
+    }
+
+    // ----- tags -----
+
+    /// Replaces the tags of a machine (already normalized).
+    pub fn set_tags(&self, id: AgentId, tags: &[String]) -> anyhow::Result<()> {
+        let id = id.to_string();
+        let mut conn = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM machine_tags WHERE agent_id = ?1", [&id])?;
+        for t in tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO machine_tags (agent_id, tag) VALUES (?1, ?2)",
+                params![id, t],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Adds `tag` to `add` and removes it from `remove`. Returns how many
+    /// machines changed. Machines over the tag limit are skipped.
+    pub fn tag_machines(
+        &self,
+        tag: &str,
+        add: &[AgentId],
+        remove: &[AgentId],
+    ) -> anyhow::Result<usize> {
+        let mut conn = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
+        let tx = conn.transaction()?;
+        let mut changed = 0;
+        for id in add {
+            let count: i64 = tx.query_row(
+                "SELECT count(*) FROM machine_tags WHERE agent_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )?;
+            let known: bool = tx.query_row(
+                "SELECT count(*) FROM agents WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get::<_, i64>(0),
+            )? > 0;
+            if known && (count as usize) < cc_proto::MAX_TAGS {
+                changed += tx.execute(
+                    "INSERT OR IGNORE INTO machine_tags (agent_id, tag) VALUES (?1, ?2)",
+                    params![id.to_string(), tag],
+                )?;
+            }
+        }
+        for id in remove {
+            changed += tx.execute(
+                "DELETE FROM machine_tags WHERE agent_id = ?1 AND tag = ?2",
+                params![id.to_string(), tag],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Every tag in use, with its number of machines.
+    pub fn tag_counts(&self) -> anyhow::Result<Vec<cc_proto::TagCount>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT min(tag), count(*) FROM machine_tags GROUP BY tag COLLATE NOCASE ORDER BY tag COLLATE NOCASE",
+            )?;
+            stmt.query_map([], |r| Ok(cc_proto::TagCount { tag: r.get(0)?, machines: r.get::<_, i64>(1)? as u32 }))?
+                .collect()
         })
     }
 
@@ -319,7 +408,8 @@ impl Db {
         let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
         self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, lower(info || ' ' || coalesce(status, '') || ' ' || coalesce(remote_addr, '') || ' ' || coalesce(inventory, '')) FROM agents",
+                "SELECT id, lower(info || ' ' || coalesce(status, '') || ' ' || coalesce(remote_addr, '') || ' ' || coalesce(inventory, '')
+                    || ' ' || coalesce((SELECT group_concat(tag, ' ') FROM machine_tags t WHERE t.agent_id = agents.id), '')) FROM agents",
             )?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = Vec::new();
@@ -351,5 +441,46 @@ impl Db {
             tracing::error!(%err, actor, action, "failed to write audit record");
         }
         tracing::info!(target: "audit", actor, action, target, detail);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_a_step2_database() {
+        let path = std::env::temp_dir().join(format!("cc-db-{}.sqlite", uuid::Uuid::new_v4()));
+        {
+            // The agents table as created before step 3 (no inventory columns).
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE agents (id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, info TEXT NOT NULL,
+                 status TEXT, remote_addr TEXT, last_seen INTEGER NOT NULL, created_at INTEGER NOT NULL);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let info = MachineInfo {
+            hostname: "h".into(),
+            os: cc_proto::OsKind::Linux,
+            os_version: "1".into(),
+            arch: "x86_64".into(),
+            agent_version: "0".into(),
+        };
+        db.insert_agent(id, "hash", &info).unwrap();
+        let inv = Inventory {
+            hostname: "h".into(),
+            ..Default::default()
+        };
+        db.agent_inventory(id, &inv).unwrap();
+        assert_eq!(db.inventory(id).unwrap(), Some(inv));
+        db.set_tags(id, &["a".into()]).unwrap();
+        assert_eq!(db.machine(id).unwrap().unwrap().tags, vec!["a".to_string()]);
+        drop(db);
+        // Opening again is a no-op.
+        Db::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 }

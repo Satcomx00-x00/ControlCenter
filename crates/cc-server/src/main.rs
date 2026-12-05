@@ -14,7 +14,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::Context;
 use axum::{
     Router,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use clap::{Parser, Subcommand};
 use tower_http::{
@@ -253,6 +253,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .route("/machines/{id}/files", get(api::files_ws))
         .route("/machines/{id}/metrics", get(api::metrics_ws))
         .route("/machines/{id}/inventory", get(api::inventory))
+        .route("/machines/{id}/tags", put(api::set_tags))
+        .route("/tags", get(api::tags))
+        .route("/tags/{tag}", post(api::tag_machines))
         .route("/machines/{id}/kyber/install", post(desktop::install_kyber))
         // Bearer tokens only (no cookies), so any origin may call the API:
         // the Tauri and mobile apps run on their own origins.

@@ -3,7 +3,7 @@
 Remote administration for Windows, Linux and macOS, written in Rust, with remote desktop through
 [Kyber](https://kyber-27201e.gitlab.io/docs/). See [docs/DESIGN.md](docs/DESIGN.md).
 
-Status: **steps 1 to 3 are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics and a searchable inventory. There is no UI yet.
+Status: **steps 1 to 4 are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics, a searchable inventory and tags. There is no UI yet.
 
 ## Quick start (development)
 
@@ -33,6 +33,9 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `POST /kyhub/machines/{id}:refresh-connection` | token refresh, called by Kyber's clients |
 | `GET /.well-known/openid-configuration`, `GET /oidc/jwks` | OIDC provider for the Kyber controllers |
 | `GET /api/machines?q=words` (Bearer) | machines whose info, status or inventory contain every word |
+| `GET /api/machines?tags=a,b` (Bearer) | machines with all these tags (combine with `q=`) |
+| `PUT /api/machines/{id}/tags` `{"tags":[...]}` (Bearer) | replaces a machine's tags |
+| `GET /api/tags`, `POST /api/tags/{tag}` `{"add":[ids],"remove":[ids]}` (Bearer) | tags in use with counts; bulk tagging |
 | `GET /api/machines/{id}/inventory` (Bearer) | latest hardware / OS / software snapshot |
 | `WS /api/machines/{id}/files` | file browser: `{"type":"auth","token","credentials"}`, then `{"type":"request","id","op":"list"\|"read"\|"write"\|...}` |
 | `WS /api/machines/{id}/metrics` | live metrics every 2 s: `{"type":"auth","token"}` |

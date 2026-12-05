@@ -534,6 +534,62 @@ pub struct Machine {
     pub last_seen: i64,
     pub remote_addr: Option<String>,
     pub status: Option<MachineStatus>,
+    /// Free-form labels set by operators (e.g. "prod", "paris", "kiosk").
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Largest number of tags on one machine, and longest tag.
+pub const MAX_TAGS: usize = 32;
+pub const MAX_TAG_LEN: usize = 64;
+
+/// Checks and normalizes a tag list: trimmed, case-insensitive duplicates
+/// removed (first spelling kept), no commas or control characters.
+pub fn normalize_tags(tags: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.chars().count() > MAX_TAG_LEN {
+            return Err(format!("tag longer than {MAX_TAG_LEN} characters: {t}"));
+        }
+        if t.chars().any(|c| c == ',' || c.is_control()) {
+            return Err(format!(
+                "tags cannot contain commas or control characters: {t:?}"
+            ));
+        }
+        if !out.iter().any(|o| o.to_lowercase() == t.to_lowercase()) {
+            out.push(t.to_string());
+        }
+    }
+    if out.len() > MAX_TAGS {
+        return Err(format!("at most {MAX_TAGS} tags per machine"));
+    }
+    Ok(out)
+}
+
+/// `PUT /api/machines/{id}/tags`: replaces the machine's tags.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetTagsRequest {
+    pub tags: Vec<String>,
+}
+
+/// `POST /api/tags/{tag}`: adds (or removes) one tag on many machines.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagMachinesRequest {
+    #[serde(default)]
+    pub add: Vec<AgentId>,
+    #[serde(default)]
+    pub remove: Vec<AgentId>,
+}
+
+/// `GET /api/tags`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TagCount {
+    pub tag: String,
+    pub machines: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -630,6 +686,19 @@ mod tests {
         let w: FileOp =
             serde_json::from_str(r#"{"op":"write","path":"/x","offset":0,"data":""}"#).unwrap();
         assert!(w.is_write());
+    }
+
+    #[test]
+    fn tags_are_normalized() {
+        let t = |v: &[&str]| normalize_tags(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            t(&[" Prod ", "prod", "", "Paris"]).unwrap(),
+            vec!["Prod", "Paris"]
+        );
+        assert!(t(&["a,b"]).is_err());
+        assert!(t(&[&"x".repeat(65)]).is_err());
+        let many: Vec<String> = (0..33).map(|i| i.to_string()).collect();
+        assert!(normalize_tags(&many).is_err());
     }
 
     #[test]
