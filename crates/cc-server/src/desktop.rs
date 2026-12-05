@@ -181,3 +181,55 @@ pub async fn logout(
     );
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// `POST /api/machines/{id}/kyber/install`: installs the pinned Kyber installer
+/// on a Windows machine that has no Kyber yet. The agent then configures it.
+pub async fn install_kyber(
+    State(state): State<AppState>,
+    Operator(operator): Operator,
+    Path(id): Path<AgentId>,
+) -> Result<StatusCode, ApiError> {
+    let conflict = |m: &str| ApiError(StatusCode::CONFLICT, m.to_string());
+    let m = state
+        .db
+        .machine(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown machine".into()))?;
+    let agent = state
+        .hub
+        .agent(id)
+        .await
+        .ok_or_else(|| conflict("machine is offline"))?;
+    if m.info.os != cc_proto::OsKind::Windows {
+        return Err(conflict(
+            "automatic Kyber install is only available on Windows",
+        ));
+    }
+    if m.status.as_ref().is_some_and(|s| s.kyber.is_some()) {
+        return Err(conflict("Kyber is already installed"));
+    }
+    let inst = crate::kyber_pkg::load(&state.config.data_dir).ok_or_else(|| {
+        conflict("no Kyber installer is pinned: run `cc-server kyber-fetch` first")
+    })?;
+    let token = state
+        .downloads
+        .issue(crate::kyber_pkg::path(&state.config.data_dir, &inst));
+    agent
+        .tx
+        .send(cc_proto::ServerMessage::KyberInstall {
+            version: inst.version.clone(),
+            issuer: state.config.external_url(),
+            client_id: oidc::client_id(id),
+            sha256: inst.sha256.clone(),
+            size: inst.size,
+            download_path: format!("/agent/download/{token}"),
+        })
+        .await
+        .map_err(|_| conflict("machine went offline"))?;
+    state.db.audit(
+        &operator,
+        "kyber.install",
+        Some(&id.to_string()),
+        Some(&inst.version),
+    );
+    Ok(StatusCode::ACCEPTED)
+}

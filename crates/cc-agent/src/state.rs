@@ -26,6 +26,9 @@ pub struct State {
     /// How this agent configured the local Kyber controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kyber_managed: Option<KyberManaged>,
+    /// Kyber was installed by this agent (OIDC only): Basic stays disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kyber_installed_by_agent: bool,
 }
 
 pub fn default_dir() -> PathBuf {
@@ -68,13 +71,18 @@ impl State {
     }
 }
 
+#[cfg(test)]
 pub fn ws_url(server: &str) -> String {
+    ws_url_path(server, "/agent/ws")
+}
+
+pub fn ws_url_path(server: &str, path: &str) -> String {
     let base = server.trim_end_matches('/');
     let base = base
         .strip_prefix("https://")
         .map(|h| format!("wss://{h}"))
         .unwrap_or_else(|| base.to_string());
-    format!("{base}/agent/ws")
+    format!("{base}{path}")
 }
 
 #[cfg(test)]

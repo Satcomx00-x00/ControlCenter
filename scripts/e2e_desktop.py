@@ -132,6 +132,41 @@ try:
     st, _ = req("POST", "/api/logout", {}, tok=op)
     st2, _ = req("POST", f"/kyhub/machines/{mid}:refresh-connection", {"refresh_token": r1["auth_refresh_token"]})
     check("logout ends desktop sessions", st == 204 and st2 == 401)
+
+    # --- Kyber install (Windows): pinned installer, verified download ---
+    st, r = req("POST", f"/api/machines/{mid}/kyber/install", {}, tok=op)
+    check("install refused while Kyber is present", st == 409, r)
+    # Second agent without Kyber (dev-kyber: downloads + verifies, never runs it).
+    op = req("POST", "/api/login", {"username": "alice", "password": "operator-pass-1"})[1]["token"]
+    token2 = cli("token-create").strip()
+    agent2_dir = os.path.join(WORK, "agent2")
+    subprocess.run([AGENT, "--dir", agent2_dir, "enroll", "--server", URL, "--token", token2], check=True, capture_output=True)
+    with open(os.path.join(agent2_dir, "state.toml"), "a") as f:
+        f.write('kyber_config = "no-such-dir/kyber_config.toml"' + chr(10))
+    agent2 = subprocess.Popen([AGENT, "--dir", agent2_dir, "run"], stdout=open(os.path.join(WORK, "agent2.log"), "w"), stderr=subprocess.STDOUT)
+    procs.append(agent2)
+    time.sleep(3)
+    _, ms = req("GET", "/api/machines", tok=op)
+    m2 = next(m for m in ms if m["id"] != mid)
+    st, r = req("POST", f"/api/machines/{m2['id']}/kyber/install", {}, tok=op)
+    check("install refused without a pinned installer", st == 409 and "kyber-fetch" in (r or {}).get("error", ""), r)
+    fake = os.path.join(WORK, "fake-installer.exe")
+    with open(fake, "wb") as f:
+        f.write(os.urandom(3_000_000))
+    out = cli("kyber-fetch", "--version", "0.0.0-test", "--file", fake, "--yes")
+    import hashlib
+    check("kyber-fetch pins the file with its SHA-256", hashlib.sha256(open(fake, "rb").read()).hexdigest() in out, out)
+    st, r = req("POST", f"/api/machines/{m2['id']}/kyber/install", {}, tok=op)
+    check("install accepted", st == 202, r)
+    state, deadline = None, time.time() + 30
+    while time.time() < deadline:
+        _, ms = req("GET", "/api/machines", tok=op)
+        state = next(m for m in ms if m["id"] == m2["id"])["status"].get("kyber_install")
+        if state and "failed" in state:
+            break
+        time.sleep(0.5)
+    check("agent downloaded and verified the installer", state and "downloaded and verified" in state, state)
+    check("installer file removed from the agent dir", not os.path.exists(os.path.join(agent2_dir, "kyber-installer.exe")))
 finally:
     for p in procs:
         p.terminate()

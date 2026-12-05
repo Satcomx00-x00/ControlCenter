@@ -108,6 +108,9 @@ pub struct KyberSetup {
 pub struct MachineStatus {
     pub desktop: DesktopState,
     pub kyber: Option<KyberStatus>,
+    /// Progress or failure of an operator-requested Kyber install.
+    #[serde(default)]
+    pub kyber_install: Option<String>,
     pub logged_in_users: Vec<String>,
 }
 
@@ -187,6 +190,17 @@ pub enum ServerMessage {
     /// The server refused to configure Kyber (reason for the operator).
     KyberSetupFailed {
         reason: String,
+    },
+    /// Install Kyber (Windows): download the pinned installer over a WebSocket
+    /// at `download_path` on the server, check its SHA-256, run it silently
+    /// with OIDC (`issuer`, `client_id`) as the only login method.
+    KyberInstall {
+        version: String,
+        issuer: String,
+        client_id: String,
+        sha256: String,
+        size: u64,
+        download_path: String,
     },
     Ping,
 }

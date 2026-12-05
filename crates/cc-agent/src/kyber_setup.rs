@@ -54,11 +54,13 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> anyhow::Result<&'a mut Table> 
 }
 
 /// Returns the edited config text. Keeps every other line and comment.
+/// `disable_basic`: for installs done by the agent, which are OIDC-only.
 pub fn edit_config(
     text: &str,
     setup: &KyberSetup,
     cert: &Path,
     key: &Path,
+    disable_basic: bool,
 ) -> anyhow::Result<String> {
     let mut doc: DocumentMut = text
         .parse()
@@ -76,6 +78,12 @@ pub fn edit_config(
     oidc["identity_claim"] = value("sub");
     oidc.remove("allowed_identifiers");
     oidc.remove("allowed_groups");
+    if disable_basic {
+        let auth = table(table(doc.as_table_mut(), "kycontroller")?, "auth")?;
+        let basic = table(auth, "basic")?;
+        basic.set_implicit(false);
+        basic["enabled"] = value(false);
+    }
     Ok(doc.to_string())
 }
 
@@ -249,7 +257,13 @@ pub fn apply(
     if !backup.exists() {
         std::fs::write(&backup, &text)?;
     }
-    let edited = edit_config(&text, &pending.setup, &cert_path, &key_path)?;
+    let edited = edit_config(
+        &text,
+        &pending.setup,
+        &cert_path,
+        &key_path,
+        state.kyber_installed_by_agent,
+    )?;
     std::fs::write(&config, edited).with_context(|| format!("writing {}", config.display()))?;
 
     let service = state
@@ -294,6 +308,7 @@ mod tests {
             &setup(),
             Path::new(r"C:\Program Files\Kyber\cc-controller.pem"),
             Path::new("/k/cc-controller.key"),
+            false,
         )
         .unwrap();
         assert!(out.contains("# my comment") && out.contains("# Listening port"));
@@ -333,6 +348,7 @@ mod tests {
             &setup(),
             Path::new("/a/cc-controller.pem"),
             Path::new("/a/cc-controller.key"),
+            false,
         )
         .unwrap();
         let doc: DocumentMut = out.parse().unwrap();
@@ -343,6 +359,28 @@ mod tests {
         // Everything else is unchanged: only added/changed keys differ.
         let changed = text.lines().filter(|l| !out.contains(*l)).count();
         assert_eq!(changed, 0, "existing lines were lost");
+    }
+
+    #[test]
+    fn disables_basic_for_agent_installs() {
+        let original = "[kycontroller.auth.basic]
+enabled = true
+logins = []
+";
+        let out = edit_config(
+            original,
+            &setup(),
+            Path::new("/c.pem"),
+            Path::new("/c.key"),
+            true,
+        )
+        .unwrap();
+        let doc: DocumentMut = out.parse().unwrap();
+        assert_eq!(
+            doc["kycontroller"]["auth"]["basic"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert!(doc["kycontroller"]["auth"]["basic"]["logins"].is_array());
     }
 
     #[test]

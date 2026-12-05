@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod desktop;
 mod hub;
+mod kyber_pkg;
 mod oidc;
 mod pki;
 
@@ -62,6 +63,19 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         uses: u32,
     },
+    /// Download the Kyber Windows installer from GitLab (or take --file), show
+    /// its SHA-256 and, once approved, pin it for agent installs.
+    KyberFetch {
+        /// Release tag, e.g. 0.29.0. Default: the latest release.
+        #[arg(long)]
+        version: Option<String>,
+        /// Use this local installer instead of downloading (needs --version).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Approve without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Run the server.
     Serve,
 }
@@ -74,6 +88,7 @@ pub struct AppState {
     pub keys: Arc<SessionKeys>,
     pub pki: Arc<Pki>,
     pub oidc: Arc<oidc::OidcKeys>,
+    pub downloads: kyber_pkg::Downloads,
 }
 
 fn open(config: &Config) -> anyhow::Result<(Db, Pki)> {
@@ -167,6 +182,42 @@ async fn main() -> anyhow::Result<()> {
                 auth::EnrollToken::format(&secret, &pki.ca_fingerprint)
             );
         }
+        Cmd::KyberFetch { version, file, yes } => {
+            let config = load_config(&cli.config)?;
+            let data_dir = config.data_dir.clone();
+            let (inst, staging) = tokio::task::spawn_blocking(move || {
+                kyber_pkg::fetch(&data_dir, version.as_deref(), file.as_deref())
+            })
+            .await??;
+            println!(
+                "Kyber installer {}
+  size   {} bytes
+  sha256 {}",
+                inst.version, inst.size, inst.sha256
+            );
+            let ok = yes || {
+                print!("pin this installer for agent installs? [y/N] ");
+                use std::io::Write;
+                std::io::stdout().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line.trim().eq_ignore_ascii_case("y")
+            };
+            if ok {
+                kyber_pkg::approve(&config.data_dir, &inst, &staging)?;
+                let (db, _) = open(&config)?;
+                db.audit(
+                    "cli",
+                    "kyber.pin",
+                    None,
+                    Some(&format!("{} sha256={}", inst.version, inst.sha256)),
+                );
+                println!("pinned");
+            } else {
+                std::fs::remove_file(&staging).ok();
+                println!("discarded");
+            }
+        }
         Cmd::Serve => serve(load_config(&cli.config)?).await?,
     }
     Ok(())
@@ -189,6 +240,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         keys: Arc::new(keys),
         pki: Arc::new(pki),
         oidc: Arc::new(oidc::OidcKeys::load_or_create(&config.data_dir)?),
+        downloads: kyber_pkg::Downloads::default(),
     };
     tracing::info!(issuer = %config.external_url(), "OIDC issuer for Kyber controllers");
 
@@ -198,12 +250,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .route("/logout", post(desktop::logout))
         .route("/machines/{id}/shell", get(api::shell_ws))
         .route("/machines/{id}/connect", post(desktop::connect))
+        .route("/machines/{id}/kyber/install", post(desktop::install_kyber))
         // Bearer tokens only (no cookies), so any origin may call the API:
         // the Tauri and mobile apps run on their own origins.
         .layer(CorsLayer::permissive());
 
     let mut app = Router::new()
         .route("/agent/ws", get(agent_ws::handler))
+        .route("/agent/download/{token}", get(kyber_pkg::download))
         .route("/ca.pem", get(api::ca_pem))
         .route("/.well-known/openid-configuration", get(oidc::discovery))
         .route("/oidc/jwks", get(oidc::jwks))

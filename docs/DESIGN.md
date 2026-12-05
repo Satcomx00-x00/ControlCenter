@@ -44,7 +44,7 @@ accept, and opens Kyber's web client or native client.
 
 - The agent reports Kyber (port, running, address, `managed`, `setup_error`). When it is not configured for this server, the server sends `KyberSetup`, and the agent replies with a CSR. The key is generated on the machine and never leaves it. The server signs the machine's address only, after checking that it is permitted, is not the server's own name, and is not used by another machine. Certificates last 397 days and are renewed 30 days before expiry.
 - The agent then installs the CA in the OS trust store (certutil, update-ca-certificates or update-ca-trust, security). It writes `cc-controller.pem` and `cc-controller.key` next to `kyber_config.toml`, readable only by SYSTEM and Administrators or by the config file's owner. It sets `tls_cert`/`tls_key` and `[kycontroller.auth.oidc]` in the config without touching anything else, keeps `kyber_config.toml.cc-backup`, and restarts the `kyber` service (on macOS: by hand for now).
-- Windows: installs Kyber silently when an operator asks, with `/BASIC=1` and a random password. Then it rewrites `kyber_config.toml`: Basic off, RS256 JWT on, the CA-issued certificate, a backup of the old file and a service restart.
+- Windows: an operator calls `POST /api/machines/{id}/kyber/install`. The installer is not code-signed, and GitLab publishes no checksums, so an admin first pins one with `cc-server kyber-fetch [--version V | --file F --version V]`, which shows the SHA-256 and asks for approval. Agents download the pinned file from the server over the CA-pinned connection, using a single-use link valid for 10 minutes. They check its size and SHA-256, then run it with `/S /OIDC=1 /OIDCISSUER=<server> /OIDCCLIENTID=cc-machine-<id> /OIDCCLAIM=sub /STARTMODE=service`. OIDC is the only login method, so no Basic account ever exists. The normal setup above then adds the certificate and audience, and keeps Basic off. Progress and errors appear in the status as `kyber_install`.
 - Linux and macOS: Kyber publishes no packages for them, so the agent only detects and configures an existing install.
 
 ## Agent binaries: no dependencies
@@ -74,7 +74,7 @@ only the pinned CA, so it never reads the system certificate store.
 
 1. ✅ Server, agent and protocol, with enrollment and the shell
 2. ✅ Desktop handoff and Kyber configuration (OIDC provider, controller certificates)
-   2b. Kyber silent install on Windows, operator-triggered
+   2b. ✅ Kyber silent install on Windows, operator-triggered (server-pinned installer)
 3. File transfer, inventory, live metrics
 4. Tags
 5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)

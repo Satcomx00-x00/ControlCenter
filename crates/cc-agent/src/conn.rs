@@ -11,7 +11,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite:
 use std::sync::Arc;
 
 use crate::{
-    desktop, kyber, kyber_setup,
+    desktop, kyber, kyber_install, kyber_setup,
     shell::Shells,
     state::{self, State},
     tls,
@@ -84,7 +84,12 @@ fn os_version() -> String {
 }
 
 async fn connect(server: &str, ca_fingerprint: &str) -> anyhow::Result<Ws> {
-    let url = state::ws_url(server);
+    connect_path(server, ca_fingerprint, "/agent/ws").await
+}
+
+/// WebSocket to `path` on the server, trusting only the pinned CA.
+pub async fn connect_path(server: &str, ca_fingerprint: &str, path: &str) -> anyhow::Result<Ws> {
+    let url = state::ws_url_path(server, path);
     let connector = Connector::Rustls(tls::client_config(ca_fingerprint));
     let (ws, _) = tokio::time::timeout(
         Duration::from_secs(20),
@@ -142,6 +147,7 @@ pub async fn enroll(dir: &std::path::Path, server: &str, token: &str) -> anyhow:
                 public_host: None,
                 kyber_service: None,
                 kyber_managed: None,
+                kyber_installed_by_agent: false,
             };
             state.save(dir)?;
             let _ = ws.close(None).await;
@@ -155,7 +161,12 @@ pub async fn enroll(dir: &std::path::Path, server: &str, token: &str) -> anyhow:
 /// Last Kyber configuration error, reported in the status until a setup succeeds.
 type SetupError = Arc<std::sync::Mutex<Option<String>>>;
 
-fn status(dir: &std::path::Path, fallback: &State, setup_error: &SetupError) -> MachineStatus {
+fn status(
+    dir: &std::path::Path,
+    fallback: &State,
+    setup_error: &SetupError,
+    install: &SetupError,
+) -> MachineStatus {
     // Re-read the state: Kyber setup updates it while connected.
     let state = State::load(dir).unwrap_or_else(|_| fallback.clone());
     let (desktop, logged_in_users) = desktop::detect();
@@ -172,6 +183,7 @@ fn status(dir: &std::path::Path, fallback: &State, setup_error: &SetupError) -> 
         desktop,
         kyber,
         logged_in_users,
+        kyber_install: install.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
 
@@ -215,6 +227,8 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
     let (out_tx, mut out_rx) = mpsc::channel::<AgentMessage>(512);
     let mut shells = Shells::new(out_tx.clone());
     let setup_error: SetupError = Arc::default();
+    // Progress / failure of an operator-requested Kyber install.
+    let install_state: SetupError = Arc::default();
     // Wakes the status loop right away (e.g. after Kyber was configured).
     let status_now = Arc::new(tokio::sync::Notify::new());
     let mut pending_setup: Option<kyber_setup::Pending> = None;
@@ -235,8 +249,13 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
                 _ = tick.tick() => {}
                 _ = status_now.notified() => {}
             }
-            let (st, dir, err) = (state.clone(), dir.to_path_buf(), setup_error.clone());
-            let now = tokio::task::spawn_blocking(move || status(&dir, &st, &err)).await?;
+            let (st, dir, err, inst) = (
+                state.clone(),
+                dir.to_path_buf(),
+                setup_error.clone(),
+                install_state.clone(),
+            );
+            let now = tokio::task::spawn_blocking(move || status(&dir, &st, &err, &inst)).await?;
             if last.as_ref() != Some(&now) {
                 out_tx.send(AgentMessage::Status(now.clone())).await?;
                 last = Some(now);
@@ -315,6 +334,41 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
                             format!("{e:#}")
                         });
                         notify.notify_one();
+                    });
+                }
+                ServerMessage::KyberInstall {
+                    version,
+                    issuer,
+                    client_id,
+                    sha256,
+                    size,
+                    download_path,
+                } => {
+                    let (dir, inst, notify) =
+                        (dir.to_path_buf(), install_state.clone(), status_now.clone());
+                    tokio::spawn(async move {
+                        let set = |v: Option<String>| {
+                            *inst.lock().unwrap_or_else(|e| e.into_inner()) = v;
+                            notify.notify_one();
+                        };
+                        match kyber_install::install(
+                            &dir,
+                            &version,
+                            &issuer,
+                            &client_id,
+                            &download_path,
+                            &sha256,
+                            size,
+                            &set,
+                        )
+                        .await
+                        {
+                            Ok(()) => set(None),
+                            Err(err) => {
+                                tracing::warn!("Kyber install failed: {err:#}");
+                                set(Some(format!("failed: {err:#}")));
+                            }
+                        }
                     });
                 }
                 ServerMessage::KyberSetupFailed { reason } => {

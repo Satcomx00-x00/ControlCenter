@@ -32,6 +32,7 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `POST /api/logout` (Bearer) | ends the operator's desktop sessions |
 | `POST /kyhub/machines/{id}:refresh-connection` | token refresh, called by Kyber's clients |
 | `GET /.well-known/openid-configuration`, `GET /oidc/jwks` | OIDC provider for the Kyber controllers |
+| `POST /api/machines/{id}/kyber/install` (Bearer) | Windows: installs the pinned Kyber installer (`cc-server kyber-fetch` first) |
 | `GET /ca.pem` | the server's CA (install it on operator devices) |
 | `GET /agent/ws` | agent connection |
 
