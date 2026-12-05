@@ -180,6 +180,14 @@ try:
     check("tags: listed on the machine", ms[0]["tags"] == ["Paris", "Prod"], ms[0].get("tags"))
     check("tags: filter (case-insensitive, all must match)",
           len(req("GET", "/api/machines?tags=prod,PARIS", tok=op)[1]) == 1 and req("GET", "/api/machines?tags=prod,lyon", tok=op)[1] == [])
+    me = "windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux")
+    other = "linux" if me != "linux" else "windows"
+    check("filters: os / online / desktop",
+          len(req("GET", f"/api/machines?os={me}&online=true", tok=op)[1]) == 1
+          and req("GET", f"/api/machines?os={other}", tok=op)[1] == []
+          and req("GET", "/api/machines?online=false", tok=op)[1] == []
+          and len(req("GET", "/api/machines?desktop=" + ms[0]["status"]["desktop"]["state"], tok=op)[1]) == 1)
+    check("filters: bad values refused", req("GET", "/api/machines?os=beos", tok=op)[0] == 400 and req("GET", "/api/machines?desktop=x", tok=op)[0] == 400)
     check("tags: found by search", len(req("GET", "/api/machines?q=paris", tok=op)[1]) == 1)
     st, r = req("POST", "/api/tags/kiosk", {"add": [mid, "00000000-0000-0000-0000-000000000000"]}, tok=op)
     check("tags: bulk add skips unknown machines", st == 200 and r["changed"] == 1, r)

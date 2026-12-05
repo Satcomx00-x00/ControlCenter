@@ -33,7 +33,7 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `POST /kyhub/machines/{id}:refresh-connection` | token refresh, called by Kyber's clients |
 | `GET /.well-known/openid-configuration`, `GET /oidc/jwks` | OIDC provider for the Kyber controllers |
 | `GET /api/machines?q=words` (Bearer) | machines whose info, status or inventory contain every word |
-| `GET /api/machines?tags=a,b` (Bearer) | machines with all these tags (combine with `q=`) |
+| `GET /api/machines?tags=a,b&os=linux&online=true&desktop=headless` (Bearer) | filters, all optional and combinable with `q=` |
 | `PUT /api/machines/{id}/tags` `{"tags":[...]}` (Bearer) | replaces a machine's tags |
 | `GET /api/tags`, `POST /api/tags/{tag}` `{"add":[ids],"remove":[ids]}` (Bearer) | tags in use with counts; bulk tagging |
 | `GET /api/machines/{id}/inventory` (Bearer) | latest hardware / OS / software snapshot |

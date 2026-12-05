@@ -95,6 +95,35 @@ pub struct MachinesQuery {
     q: Option<String>,
     /// Comma-separated tags the machine must all have (case-insensitive).
     tags: Option<String>,
+    /// `windows`, `linux`, `macos` or `other`.
+    os: Option<String>,
+    online: Option<bool>,
+    /// `active`, `login_screen` or `headless`.
+    desktop: Option<String>,
+}
+
+/// Does `m` pass every filter of `query` (except `q`, done in SQL)?
+fn matches(m: &Machine, query: &MachinesQuery, os: Option<cc_proto::OsKind>) -> bool {
+    use cc_proto::DesktopState;
+    let tags_ok = query.tags.as_deref().is_none_or(|wanted| {
+        wanted
+            .split(',')
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .all(|w| m.tags.iter().any(|t| t.to_lowercase() == w))
+    });
+    let desktop_ok = query.desktop.as_deref().is_none_or(|d| {
+        matches!(
+            (d, m.status.as_ref().map(|s| &s.desktop)),
+            ("active", Some(DesktopState::Active { .. }))
+                | ("login_screen", Some(DesktopState::LoginScreen { .. }))
+                | ("headless", Some(DesktopState::Headless))
+        )
+    });
+    tags_ok
+        && desktop_ok
+        && os.is_none_or(|os| m.info.os == os)
+        && query.online.is_none_or(|o| m.online == o)
 }
 
 pub async fn machines(
@@ -102,27 +131,35 @@ pub async fn machines(
     _op: Operator,
     axum::extract::Query(query): axum::extract::Query<MachinesQuery>,
 ) -> Result<Json<Vec<Machine>>, ApiError> {
+    let bad = |what: &str, v: &str| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("unknown {what} filter: {v}"),
+        )
+    };
+    if let Some(d) = query.desktop.as_deref()
+        && !matches!(d, "active" | "login_screen" | "headless")
+    {
+        return Err(bad("desktop", d));
+    }
+    let os = query
+        .os
+        .as_deref()
+        .map(|v| {
+            serde_json::from_value::<cc_proto::OsKind>(serde_json::Value::String(v.to_lowercase()))
+                .map_err(|_| bad("os", v))
+        })
+        .transpose()?;
     let online = state.hub.online().await;
     let mut list = state.db.machines()?;
+    for m in &mut list {
+        m.online = online.contains(&m.id);
+    }
     if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
         let hits = state.db.search(q)?;
         list.retain(|m| hits.contains(&m.id));
     }
-    if let Some(wanted) = query.tags.as_deref() {
-        let wanted: Vec<String> = wanted
-            .split(',')
-            .map(|t| t.trim().to_lowercase())
-            .filter(|t| !t.is_empty())
-            .collect();
-        list.retain(|m| {
-            wanted
-                .iter()
-                .all(|w| m.tags.iter().any(|t| t.to_lowercase() == *w))
-        });
-    }
-    for m in &mut list {
-        m.online = online.contains(&m.id);
-    }
+    list.retain(|m| matches(m, &query, os));
     Ok(Json(list))
 }
 
