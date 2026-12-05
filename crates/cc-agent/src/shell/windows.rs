@@ -44,7 +44,7 @@ use windows_sys::Win32::{
 use super::{Pty, Spawned};
 
 /// Owned kernel handle, closed on drop.
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 // SAFETY: kernel handles may be used from any thread.
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
@@ -89,7 +89,7 @@ fn split_user(username: &str) -> (String, Option<String>) {
     }
 }
 
-fn logon(creds: &Credentials) -> io::Result<Handle> {
+pub(crate) fn logon(creds: &Credentials) -> io::Result<Handle> {
     let (user, domain) = split_user(&creds.username);
     let user_w = wide(&user);
     let domain_w = domain.as_deref().map(wide);

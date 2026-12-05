@@ -1,11 +1,13 @@
 mod conn;
 mod desktop;
+mod files;
 mod kyber;
 mod kyber_install;
 mod kyber_setup;
 mod service;
 mod shell;
 mod state;
+mod sysmon;
 mod tls;
 
 use std::path::PathBuf;
@@ -46,6 +48,10 @@ enum Cmd {
     Run,
     /// Print what the agent detects (desktop, Kyber, VPN address) and exit.
     Status,
+    /// File session worker (started by the agent with a user's identity).
+    #[cfg(unix)]
+    #[command(hide = true)]
+    FilesWorker,
     /// Windows service entry point (used by the service manager).
     #[command(hide = true)]
     Service,
@@ -64,6 +70,11 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let dir = cli.dir.unwrap_or_else(state::default_dir);
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    #[cfg(unix)]
+    if matches!(cli.cmd, Cmd::FilesWorker) {
+        return files::worker_main();
+    }
 
     #[cfg(windows)]
     if matches!(cli.cmd, Cmd::Service) {
@@ -105,6 +116,8 @@ fn main() -> anyhow::Result<()> {
             println!("vpn ip  : {:?}", kyber::vpn_address());
         }
         Cmd::Service => anyhow::bail!("`service` is only for the Windows service manager"),
+        #[cfg(unix)]
+        Cmd::FilesWorker => unreachable!(),
     }
     Ok(())
 }

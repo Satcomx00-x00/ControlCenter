@@ -35,8 +35,13 @@ accept, and opens Kyber's web client or native client.
 - **Desktop**: `POST /api/machines/{id}/connect` returns the Kyber web client URL `https://<host>:<port>/webclient/#kyber=<envelope>`. The envelope is Kyber's handoff format: a 5-minute access token, a refresh token, `kyhub_url` and the machine id. It also returns the arguments for the native `kyclient` (`--auth-oidc-token`, `--auth-oidc-refresh-token`, `--kyhub-url`, `--kyhub-machine-id`).
 - **Refresh**: the Kyber clients renew tokens through `POST /kyhub/machines/{id}:refresh-connection`, which is kyhub-compatible. Refresh tokens rotate on each use and are bound to one machine. They stop working at logout (`POST /api/logout`) and when the operator's login expires.
 - **Shell**: the operator enters an OS username and password. The agent checks them with the OS (PAM `login` service on Linux and macOS; `LogonUserW` on Windows), then starts a PTY running as that user (`su - user` as root; ConPTY plus `CreateProcessAsUserW` on Windows). Credentials are never stored or logged.
-- **Files**: a file browser running as that same OS user; files travel in chunks through the server.
-- **Metrics**: live only. **Inventory**: the latest snapshot is stored and can be searched.
+- **Files**: a file browser running as an OS user, after the same password check as the shell. Operations are list, stat, read, write, mkdir, remove and rename, on absolute paths. Files move in chunks of up to 1 MiB through the server, and the OS enforces the user's permissions:
+  - Unix, agent running as root: a `cc-agent files-worker` child process with the user's uid, gid and groups, talking JSON lines over stdin/stdout. It exits with the session.
+  - Windows: a thread impersonating the `LogonUserW` token. This is refused if the agent cannot act as the user (that needs the SYSTEM service).
+  - The agent's own user: a plain thread.
+  The audit log records opens, writes, deletes, renames and download starts.
+- **Metrics**: live only, never stored. The agent samples CPU, per-core CPU, memory, swap, load, disks, network rates and process count every 2 s, and only while at least one operator watches (`MetricsWatch` on/off from the server).
+- **Inventory**: hostname, OS, kernel, CPU, memory, disks, network interfaces and installed software. Software comes from the Uninstall registry keys on Windows; dpkg, rpm, pacman or apk on Linux; and `.app` bundles on macOS. The agent sends it on connect and re-checks it every 6 hours, sending only when something changed. The server keeps the latest copy, and `GET /api/machines?q=` matches every word against the info, status and inventory.
 - **Tags**: free-form, with filters by tag, OS, online status and desktop state.
 - **Audit log**: logins, shell open and close, desktop sessions, file operations, Kyber installs and agent updates. Shell contents are not recorded.
 
@@ -75,7 +80,7 @@ only the pinned CA, so it never reads the system certificate store.
 1. ✅ Server, agent and protocol, with enrollment and the shell
 2. ✅ Desktop handoff and Kyber configuration (OIDC provider, controller certificates)
    2b. ✅ Kyber silent install on Windows, operator-triggered (server-pinned installer)
-3. File transfer, inventory, live metrics
+3. ✅ File transfer, inventory, live metrics
 4. Tags
 5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)
 6. Leptos UI, Tauri and Android packaging (a minimal web UI may come earlier)

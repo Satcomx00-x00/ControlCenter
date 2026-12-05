@@ -89,12 +89,23 @@ pub async fn login(
     Ok(Json(LoginResponse { token, expires_at }))
 }
 
+#[derive(serde::Deserialize)]
+pub struct MachinesQuery {
+    /// Words that must all appear in the machine's info, status or inventory.
+    q: Option<String>,
+}
+
 pub async fn machines(
     State(state): State<AppState>,
     _op: Operator,
+    axum::extract::Query(query): axum::extract::Query<MachinesQuery>,
 ) -> Result<Json<Vec<Machine>>, ApiError> {
     let online = state.hub.online().await;
     let mut list = state.db.machines()?;
+    if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
+        let hits = state.db.search(q)?;
+        list.retain(|m| hits.contains(&m.id));
+    }
     for m in &mut list {
         m.online = online.contains(&m.id);
     }
@@ -235,5 +246,244 @@ async fn shell_session(
         Some(&agent_id.to_string()),
         Some(&format!("os_user={os_user} session={session}")),
     );
+    result
+}
+
+/// `GET /api/machines/{id}/inventory`: the latest snapshot the agent sent.
+pub async fn inventory(
+    State(state): State<AppState>,
+    _op: Operator,
+    Path(id): Path<AgentId>,
+) -> Result<Json<cc_proto::InventoryResponse>, ApiError> {
+    state
+        .db
+        .machine(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown machine".into()))?;
+    Ok(Json(cc_proto::InventoryResponse {
+        inventory: state.db.inventory(id)?,
+    }))
+}
+
+/// Reads the first WebSocket message (30 s timeout) as JSON.
+async fn first_message<T: serde::de::DeserializeOwned>(
+    socket: &mut WebSocket,
+) -> anyhow::Result<T> {
+    let first = tokio::time::timeout(Duration::from_secs(30), socket.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("no auth message"))?
+        .ok_or_else(|| anyhow::anyhow!("closed"))??;
+    let Message::Text(text) = first else {
+        anyhow::bail!("expected auth")
+    };
+    Ok(serde_json::from_str(&text)?)
+}
+
+async fn send_json(socket: &mut WebSocket, msg: &impl serde::Serialize) -> anyhow::Result<()> {
+    socket
+        .send(Message::Text(serde_json::to_string(msg)?.into()))
+        .await?;
+    Ok(())
+}
+
+/// `/api/machines/{id}/files` (WebSocket): file browser as an OS user.
+pub async fn files_ws(
+    ws: WebSocketUpgrade,
+    Path(agent_id): Path<AgentId>,
+    State(state): State<AppState>,
+) -> Response {
+    // Write chunks are up to 1 MiB, base64 in JSON.
+    ws.max_message_size(4 << 20)
+        .on_upgrade(move |socket| async move {
+            if let Err(err) = files_session(socket, agent_id, state).await {
+                tracing::debug!(%agent_id, %err, "file session ended");
+            }
+        })
+}
+
+/// Short description of a file operation for the audit log.
+fn describe(op: &cc_proto::FileOp) -> Option<(&'static str, String)> {
+    use cc_proto::FileOp::*;
+    Some(match op {
+        Read {
+            path, offset: 0, ..
+        } => ("files.read", path.clone()),
+        Write {
+            path, create: true, ..
+        } => ("files.write", path.clone()),
+        Mkdir { path } => ("files.mkdir", path.clone()),
+        Remove { path, recursive } => ("files.remove", format!("{path} recursive={recursive}")),
+        Rename { from, to } => ("files.rename", format!("{from} -> {to}")),
+        _ => return None,
+    })
+}
+
+async fn files_session(
+    mut socket: WebSocket,
+    agent_id: AgentId,
+    state: AppState,
+) -> anyhow::Result<()> {
+    use cc_proto::{FilesClientMessage, FilesServerMessage};
+    let closed = |e: &str| FilesServerMessage::Closed {
+        error: Some(e.to_string()),
+    };
+    let FilesClientMessage::Auth { token, credentials } = first_message(&mut socket).await? else {
+        anyhow::bail!("expected auth");
+    };
+    let Some(operator) = state.keys.verify(&token) else {
+        return send_json(&mut socket, &closed("login required")).await;
+    };
+    let Some(agent) = state.hub.agent(agent_id).await else {
+        return send_json(&mut socket, &closed("machine is offline")).await;
+    };
+
+    let session = uuid::Uuid::new_v4();
+    let (tx, mut rx) = mpsc::channel::<FilesServerMessage>(64);
+    state.hub.add_files(session, agent_id, tx).await;
+    let os_user = credentials.username.clone();
+    let target = agent_id.to_string();
+    state.db.audit(
+        &operator,
+        "files.open",
+        Some(&target),
+        Some(&format!("os_user={os_user} session={session}")),
+    );
+    agent
+        .tx
+        .send(ServerMessage::FilesOpen {
+            session,
+            credentials,
+        })
+        .await?;
+
+    let (mut sink, mut stream) = socket.split();
+    let to_ui = async {
+        while let Some(msg) = rx.recv().await {
+            let end = matches!(msg, FilesServerMessage::Closed { .. });
+            sink.send(Message::Text(serde_json::to_string(&msg)?.into()))
+                .await?;
+            if end {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+        anyhow::Ok(())
+    };
+    let from_ui = async {
+        while let Some(frame) = stream.next().await {
+            let text = match frame? {
+                Message::Text(t) => t,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let FilesClientMessage::Request { id, op } = serde_json::from_str(&text)? else {
+                continue;
+            };
+            if let Some((action, detail)) = describe(&op) {
+                state.db.audit(
+                    &operator,
+                    action,
+                    Some(&target),
+                    Some(&format!("os_user={os_user} {detail}")),
+                );
+            }
+            if agent
+                .tx
+                .send(ServerMessage::FileRequest { session, id, op })
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        anyhow::Ok(())
+    };
+    let result = tokio::select! {
+        r = to_ui => r,
+        r = from_ui => r,
+    };
+    let _ = agent.tx.send(ServerMessage::FilesClose { session }).await;
+    state.hub.remove_files(session).await;
+    state.db.audit(
+        &operator,
+        "files.close",
+        Some(&target),
+        Some(&format!("os_user={os_user} session={session}")),
+    );
+    result
+}
+
+/// `/api/machines/{id}/metrics` (WebSocket): live metrics while connected.
+/// The agent samples only while at least one viewer is connected.
+pub async fn metrics_ws(
+    ws: WebSocketUpgrade,
+    Path(agent_id): Path<AgentId>,
+    State(state): State<AppState>,
+) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        if let Err(err) = metrics_session(socket, agent_id, state).await {
+            tracing::debug!(%agent_id, %err, "metrics viewer ended");
+        }
+    })
+}
+
+async fn metrics_session(
+    mut socket: WebSocket,
+    agent_id: AgentId,
+    state: AppState,
+) -> anyhow::Result<()> {
+    use cc_proto::{MetricsClientMessage, MetricsServerMessage};
+    let MetricsClientMessage::Auth { token } = first_message(&mut socket).await?;
+    if state.keys.verify(&token).is_none() {
+        return send_json(
+            &mut socket,
+            &MetricsServerMessage::Closed {
+                error: Some("login required".into()),
+            },
+        )
+        .await;
+    }
+    if state.db.machine(agent_id)?.is_none() {
+        return send_json(
+            &mut socket,
+            &MetricsServerMessage::Closed {
+                error: Some("unknown machine".into()),
+            },
+        )
+        .await;
+    }
+    let (mut rx, first) = state.hub.watch_metrics(agent_id).await;
+    if first {
+        if let Some(agent) = state.hub.agent(agent_id).await {
+            let _ = agent
+                .tx
+                .send(ServerMessage::MetricsWatch { on: true })
+                .await;
+        }
+    }
+    let result = async {
+        loop {
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Ok(m) => send_json(&mut socket, &MetricsServerMessage::Metrics(m)).await?,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                frame = socket.next() => match frame {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => continue,
+                },
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if state.hub.unwatch_metrics(agent_id).await {
+        if let Some(agent) = state.hub.agent(agent_id).await {
+            let _ = agent
+                .tx
+                .send(ServerMessage::MetricsWatch { on: false })
+                .await;
+        }
+    }
     result
 }

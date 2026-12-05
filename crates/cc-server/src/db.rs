@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Context;
-use cc_proto::{AgentId, Machine, MachineInfo, MachineStatus};
+use cc_proto::{AgentId, Inventory, Machine, MachineInfo, MachineStatus};
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Clone)]
@@ -56,11 +56,27 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 "#;
 
+/// Columns added after the first release of a table.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(names.iter().any(|n| n == column))
+    };
+    if !has("agents", "inventory")? {
+        conn.execute_batch("ALTER TABLE agents ADD COLUMN inventory TEXT; ALTER TABLE agents ADD COLUMN inventory_at INTEGER;")?;
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -268,6 +284,54 @@ impl Db {
                 "UPDATE desktop_sessions SET revoked = 1 WHERE operator = ?1 AND revoked = 0",
                 [operator],
             )
+        })
+    }
+
+    // ----- inventory -----
+
+    pub fn agent_inventory(&self, id: AgentId, inventory: &Inventory) -> anyhow::Result<()> {
+        let text = serde_json::to_string(inventory)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE agents SET inventory = ?2, inventory_at = ?3 WHERE id = ?1",
+                params![id.to_string(), text, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn inventory(&self, id: AgentId) -> anyhow::Result<Option<Inventory>> {
+        let text: Option<String> = self.with(|c| {
+            c.query_row(
+                "SELECT inventory FROM agents WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })?;
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+    }
+
+    /// Ids of machines whose info, status or inventory contains every word of
+    /// `query` (case-insensitive): hostname, OS, IP, software, user...
+    pub fn search(&self, query: &str) -> anyhow::Result<Vec<AgentId>> {
+        let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, lower(info || ' ' || coalesce(status, '') || ' ' || coalesce(remote_addr, '') || ' ' || coalesce(inventory, '')) FROM agents",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (id, text) = row?;
+                if words.iter().all(|w| text.contains(w.as_str())) {
+                    if let Ok(id) = id.parse() {
+                        out.push(id);
+                    }
+                }
+            }
+            Ok(out)
         })
     }
 

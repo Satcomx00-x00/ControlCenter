@@ -20,6 +20,9 @@ use crate::{
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const STATUS_EVERY: Duration = Duration::from_secs(15);
+const METRICS_EVERY: Duration = Duration::from_secs(2);
+/// The inventory is re-collected this often and sent only when it changed.
+const INVENTORY_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 pub fn machine_info() -> MachineInfo {
     let os = if cfg!(windows) {
@@ -226,6 +229,9 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
     let (mut sink, mut stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<AgentMessage>(512);
     let mut shells = Shells::new(out_tx.clone());
+    let mut files = crate::files::Files::new(out_tx.clone());
+    // Live metrics are sampled only while the server says someone watches.
+    let (metrics_on, mut metrics_watch) = tokio::sync::watch::channel(false);
     let setup_error: SetupError = Arc::default();
     // Progress / failure of an operator-requested Kyber install.
     let install_state: SetupError = Arc::default();
@@ -265,6 +271,51 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
         anyhow::Ok(())
     };
 
+    let metrics_loop = async {
+        let sampler = Arc::new(std::sync::Mutex::new(None::<crate::sysmon::Sampler>));
+        loop {
+            metrics_watch.wait_for(|on| *on).await?;
+            let mut tick = tokio::time::interval(METRICS_EVERY);
+            while *metrics_watch.borrow() {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    r = metrics_watch.changed() => { r?; continue; }
+                }
+                let s = sampler.clone();
+                let m = tokio::task::spawn_blocking(move || {
+                    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.is_none() {
+                        *s = crate::sysmon::Sampler::new();
+                    }
+                    s.as_mut().map(|s| s.sample())
+                })
+                .await?;
+                if let Some(m) = m {
+                    out_tx.send(AgentMessage::Metrics(m)).await?;
+                }
+            }
+            // Next viewer starts fresh (no stale CPU / network deltas).
+            *sampler.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        #[allow(unreachable_code)]
+        anyhow::Ok(())
+    };
+
+    let inventory_loop = async {
+        let mut last: Option<cc_proto::Inventory> = None;
+        let mut tick = tokio::time::interval(INVENTORY_EVERY);
+        loop {
+            tick.tick().await;
+            let inv = tokio::task::spawn_blocking(crate::sysmon::inventory).await?;
+            if !last.as_ref().is_some_and(|l| l.same_as(&inv)) {
+                out_tx.send(AgentMessage::Inventory(inv.clone())).await?;
+                last = Some(inv);
+            }
+        }
+        #[allow(unreachable_code)]
+        anyhow::Ok(())
+    };
+
     let reader = async {
         while let Some(frame) = stream.next().await {
             let text = match frame? {
@@ -298,6 +349,17 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
                     rows,
                 } => shells.resize(session, cols, rows),
                 ServerMessage::ShellClose { session } => shells.close(session),
+                ServerMessage::FilesOpen {
+                    session,
+                    credentials,
+                } => files.open(session, credentials).await,
+                ServerMessage::FileRequest { session, id, op } => {
+                    files.request(session, id, op).await
+                }
+                ServerMessage::FilesClose { session } => files.close(session),
+                ServerMessage::MetricsWatch { on } => {
+                    let _ = metrics_on.send(on);
+                }
                 ServerMessage::KyberSetup(setup) => match kyber_setup::make_csr(setup) {
                     Ok((pending, csr_pem)) => {
                         pending_setup = Some(pending);
@@ -380,12 +442,15 @@ async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
             }
         }
         shells.close_all();
+        files.close_all();
         anyhow::Ok(())
     };
 
     tokio::select! {
         r = writer => r,
         r = status_loop => r,
+        r = metrics_loop => r,
+        r = inventory_loop => r,
         r = reader => r,
     }
 }

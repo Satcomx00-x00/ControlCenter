@@ -250,6 +250,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .route("/logout", post(desktop::logout))
         .route("/machines/{id}/shell", get(api::shell_ws))
         .route("/machines/{id}/connect", post(desktop::connect))
+        .route("/machines/{id}/files", get(api::files_ws))
+        .route("/machines/{id}/metrics", get(api::metrics_ws))
+        .route("/machines/{id}/inventory", get(api::inventory))
         .route("/machines/{id}/kyber/install", post(desktop::install_kyber))
         // Bearer tokens only (no cookies), so any origin may call the API:
         // the Tauri and mobile apps run on their own origins.

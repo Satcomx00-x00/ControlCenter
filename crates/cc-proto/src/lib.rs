@@ -145,6 +145,24 @@ pub enum AgentMessage {
     KyberCsr {
         csr_pem: String,
     },
+    /// The file session runs (credentials accepted).
+    FilesOpened {
+        session: SessionId,
+    },
+    /// The file session ended or was refused.
+    FilesClosed {
+        session: SessionId,
+        error: Option<String>,
+    },
+    FileReply {
+        session: SessionId,
+        id: u32,
+        reply: FileReply,
+    },
+    /// Live metrics, sent every few seconds while the server asks for them.
+    Metrics(Metrics),
+    /// Hardware / OS / software snapshot. Sent after connecting and when it changes.
+    Inventory(Inventory),
     Pong,
 }
 
@@ -202,7 +220,261 @@ pub enum ServerMessage {
         size: u64,
         download_path: String,
     },
+    /// Open a file session as the OS user in `credentials` (checked like a shell).
+    FilesOpen {
+        session: SessionId,
+        credentials: Credentials,
+    },
+    FileRequest {
+        session: SessionId,
+        id: u32,
+        op: FileOp,
+    },
+    FilesClose {
+        session: SessionId,
+    },
+    /// Start (true) or stop (false) sending `Metrics`.
+    MetricsWatch {
+        on: bool,
+    },
     Ping,
+}
+
+// ----- files -----
+
+/// Largest chunk for `FileOp::Read` / `FileOp::Write` (raw bytes).
+pub const FILE_CHUNK_MAX: u32 = 1024 * 1024;
+
+/// One file operation, run by the agent as the session's OS user.
+/// Paths are absolute, in the machine's own syntax.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum FileOp {
+    /// The user's home directory and the filesystem roots (drives on Windows).
+    Home,
+    List {
+        path: String,
+    },
+    Stat {
+        path: String,
+    },
+    /// Up to `len` bytes (at most `FILE_CHUNK_MAX`) from `offset`.
+    Read {
+        path: String,
+        offset: u64,
+        len: u32,
+    },
+    /// Writes base64 `data` at `offset`. `create` starts a new file; it fails
+    /// if the file exists, unless `overwrite`.
+    Write {
+        path: String,
+        offset: u64,
+        data: String,
+        #[serde(default)]
+        create: bool,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    Mkdir {
+        path: String,
+    },
+    Remove {
+        path: String,
+        #[serde(default)]
+        recursive: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+}
+
+impl FileOp {
+    /// Changes the machine (audited).
+    pub fn is_write(&self) -> bool {
+        matches!(
+            self,
+            FileOp::Write { .. }
+                | FileOp::Mkdir { .. }
+                | FileOp::Remove { .. }
+                | FileOp::Rename { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Dir,
+    Link,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+    /// Unix seconds.
+    pub modified: Option<i64>,
+    pub readonly: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum FileReply {
+    Home {
+        home: String,
+        roots: Vec<String>,
+        separator: char,
+    },
+    List {
+        path: String,
+        entries: Vec<DirEntry>,
+    },
+    Stat {
+        entry: DirEntry,
+    },
+    /// Base64 bytes; `eof` when the end of the file was reached.
+    Data {
+        data: String,
+        eof: bool,
+    },
+    Done,
+    Error {
+        message: String,
+    },
+}
+
+/// UI <-> server on `/api/machines/{id}/files`. First client message: `Auth`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FilesClientMessage {
+    Auth {
+        token: String,
+        credentials: Credentials,
+    },
+    Request {
+        id: u32,
+        #[serde(flatten)]
+        op: FileOp,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FilesServerMessage {
+    Opened,
+    Reply {
+        id: u32,
+        #[serde(flatten)]
+        reply: FileReply,
+    },
+    Closed {
+        error: Option<String>,
+    },
+}
+
+// ----- metrics and inventory -----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Metrics {
+    /// Unix seconds when sampled.
+    pub at: i64,
+    /// Average over all cores, 0-100.
+    pub cpu: f32,
+    pub cpu_per_core: Vec<f32>,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    /// 1/5/15 minutes; absent on Windows.
+    pub load: Option<[f64; 3]>,
+    pub uptime: u64,
+    pub processes: u32,
+    pub disks: Vec<DiskUsage>,
+    pub net: Vec<NetRate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DiskUsage {
+    pub mount: String,
+    pub total: u64,
+    pub available: u64,
+}
+
+/// Bytes per second since the previous sample.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NetRate {
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// Messages from the server on `/api/machines/{id}/metrics` (after `Auth`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MetricsServerMessage {
+    Metrics(Metrics),
+    Closed { error: Option<String> },
+}
+
+/// First (and only) client message on `/api/machines/{id}/metrics`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MetricsClientMessage {
+    Auth { token: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Inventory {
+    /// Unix seconds when collected (ignored when comparing snapshots).
+    pub collected_at: i64,
+    pub hostname: String,
+    pub os_name: String,
+    pub os_version: String,
+    pub kernel: String,
+    pub arch: String,
+    pub cpu_model: String,
+    pub cpu_cores: u32,
+    pub mem_total: u64,
+    pub disks: Vec<DiskInfo>,
+    pub interfaces: Vec<NetInterface>,
+    pub software: Vec<Software>,
+}
+
+impl Inventory {
+    /// Same content, ignoring when it was collected.
+    pub fn same_as(&self, other: &Inventory) -> bool {
+        Inventory {
+            collected_at: 0,
+            ..self.clone()
+        } == Inventory {
+            collected_at: 0,
+            ..other.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiskInfo {
+    pub mount: String,
+    pub fs: String,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetInterface {
+    pub name: String,
+    pub mac: Option<String>,
+    pub addrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Software {
+    pub name: String,
+    pub version: Option<String>,
 }
 
 /// Messages between the UI terminal and the server (`/api/machines/{id}/shell`).
@@ -334,6 +606,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_messages_are_flat_json() {
+        let msg: FilesClientMessage = serde_json::from_str(
+            r#"{"type":"request","id":7,"op":"read","path":"/etc/hosts","offset":0,"len":10}"#,
+        )
+        .unwrap();
+        let FilesClientMessage::Request {
+            id: 7,
+            op: FileOp::Read { path, len: 10, .. },
+        } = msg
+        else {
+            panic!("{msg:?}")
+        };
+        assert_eq!(path, "/etc/hosts");
+        let reply = FilesServerMessage::Reply {
+            id: 7,
+            reply: FileReply::Done,
+        };
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            r#"{"type":"reply","id":7,"reply":"done"}"#
+        );
+        let w: FileOp =
+            serde_json::from_str(r#"{"op":"write","path":"/x","offset":0,"data":""}"#).unwrap();
+        assert!(w.is_write());
+    }
+
+    #[test]
+    fn inventory_comparison_ignores_time() {
+        let a = Inventory {
+            collected_at: 1,
+            hostname: "h".into(),
+            ..Default::default()
+        };
+        let b = Inventory {
+            collected_at: 2,
+            ..a.clone()
+        };
+        assert!(a.same_as(&b));
+        assert!(!a.same_as(&Inventory {
+            hostname: "x".into(),
+            ..b
+        }));
+    }
+
+    #[test]
     fn agent_message_round_trip() {
         let msg = AgentMessage::ShellOutput {
             session: Uuid::nil(),
@@ -365,4 +682,10 @@ mod tests {
         assert_eq!(json, r#"{"state":"active","kind":"x11"}"#);
         assert!(!DesktopState::Headless.has_display());
     }
+}
+
+/// `GET /api/machines/{id}/inventory`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryResponse {
+    pub inventory: Option<Inventory>,
 }

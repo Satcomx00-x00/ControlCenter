@@ -3,15 +3,15 @@
 #[cfg(all(unix, not(target_env = "musl")))]
 mod pam;
 #[cfg(all(unix, not(target_env = "musl")))]
-use pam::check as password_check;
+pub(crate) use pam::check as password_check;
 #[cfg(target_env = "musl")]
 mod shadow;
 #[cfg(target_env = "musl")]
-use shadow::check as password_check;
+pub(crate) use shadow::check as password_check;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 use std::{
     collections::HashMap,
@@ -38,7 +38,7 @@ pub struct Spawned {
 }
 
 /// Rejects names that could be read as options or carry control characters.
-fn validate_username(name: &str) -> io::Result<()> {
+pub(crate) fn validate_username(name: &str) -> io::Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 256
         && !name.starts_with('-')

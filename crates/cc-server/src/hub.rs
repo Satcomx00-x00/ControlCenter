@@ -2,8 +2,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use cc_proto::{AgentId, ServerMessage, SessionId, TermServerMessage};
-use tokio::sync::{RwLock, mpsc};
+use cc_proto::{AgentId, FilesServerMessage, Metrics, ServerMessage, SessionId, TermServerMessage};
+use tokio::sync::{RwLock, broadcast, mpsc};
 
 #[derive(Clone)]
 pub struct AgentHandle {
@@ -17,6 +17,10 @@ pub struct Hub {
     agents: Arc<RwLock<HashMap<AgentId, AgentHandle>>>,
     /// Terminal session -> (agent, UI sink).
     sessions: Arc<RwLock<HashMap<SessionId, (AgentId, mpsc::Sender<TermServerMessage>)>>>,
+    /// File session -> (agent, UI sink).
+    files: Arc<RwLock<HashMap<SessionId, (AgentId, mpsc::Sender<FilesServerMessage>)>>>,
+    /// Live metrics per agent: (number of viewers, fan-out channel).
+    metrics: Arc<RwLock<HashMap<AgentId, (usize, broadcast::Sender<Metrics>)>>>,
 }
 
 impl Hub {
@@ -43,6 +47,20 @@ impl Hub {
             if let Some((_, tx)) = sessions.remove(&s) {
                 let _ = tx.try_send(TermServerMessage::Exit {
                     code: None,
+                    error: Some("agent disconnected".into()),
+                });
+            }
+        }
+        drop(sessions);
+        let mut files = self.files.write().await;
+        let dead: Vec<SessionId> = files
+            .iter()
+            .filter(|(_, (a, _))| *a == id)
+            .map(|(s, _)| *s)
+            .collect();
+        for s in dead {
+            if let Some((_, tx)) = files.remove(&s) {
+                let _ = tx.try_send(FilesServerMessage::Closed {
                     error: Some("agent disconnected".into()),
                 });
             }
@@ -82,5 +100,69 @@ impl Hub {
         };
         // Backpressure: a slow browser slows this agent's reader, not the server.
         let _ = tx.send(msg).await;
+    }
+}
+
+impl Hub {
+    pub async fn add_files(
+        &self,
+        session: SessionId,
+        agent: AgentId,
+        tx: mpsc::Sender<FilesServerMessage>,
+    ) {
+        self.files.write().await.insert(session, (agent, tx));
+    }
+
+    pub async fn remove_files(&self, session: SessionId) {
+        self.files.write().await.remove(&session);
+    }
+
+    /// Like `to_session`, for file sessions.
+    pub async fn to_files(&self, agent: AgentId, session: SessionId, msg: FilesServerMessage) {
+        let tx = {
+            let files = self.files.read().await;
+            match files.get(&session) {
+                Some((owner, tx)) if *owner == agent => tx.clone(),
+                _ => return,
+            }
+        };
+        let _ = tx.send(msg).await;
+    }
+
+    /// Adds a metrics viewer. Returns the receiver and whether it is the first
+    /// viewer (the caller then asks the agent to start sampling).
+    pub async fn watch_metrics(&self, agent: AgentId) -> (broadcast::Receiver<Metrics>, bool) {
+        let mut m = self.metrics.write().await;
+        let entry = m
+            .entry(agent)
+            .or_insert_with(|| (0, broadcast::channel(16).0));
+        entry.0 += 1;
+        (entry.1.subscribe(), entry.0 == 1)
+    }
+
+    /// Removes a viewer. Returns true when it was the last one.
+    pub async fn unwatch_metrics(&self, agent: AgentId) -> bool {
+        let mut m = self.metrics.write().await;
+        let Some(entry) = m.get_mut(&agent) else {
+            return false;
+        };
+        entry.0 = entry.0.saturating_sub(1);
+        if entry.0 == 0 {
+            m.remove(&agent);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True when someone is watching this agent's metrics.
+    pub async fn metrics_watched(&self, agent: AgentId) -> bool {
+        self.metrics.read().await.contains_key(&agent)
+    }
+
+    pub async fn publish_metrics(&self, agent: AgentId, metrics: Metrics) {
+        if let Some((_, tx)) = self.metrics.read().await.get(&agent) {
+            let _ = tx.send(metrics);
+        }
     }
 }

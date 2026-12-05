@@ -14,7 +14,8 @@ use axum::{
     response::Response,
 };
 use cc_proto::{
-    AgentId, AgentMessage, KyberSetup, MachineStatus, ServerMessage, TermServerMessage,
+    AgentId, AgentMessage, FilesServerMessage, KyberSetup, MachineStatus, ServerMessage,
+    TermServerMessage,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
@@ -154,6 +155,11 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
         drop(old);
     }
 
+    // Viewers may already be waiting (agent reconnected).
+    if state.hub.metrics_watched(agent_id).await {
+        tx.send(ServerMessage::MetricsWatch { on: true }).await?;
+    }
+
     let (mut sink, mut stream) = socket.split();
     let writer = async {
         let mut ping = tokio::time::interval(PING_EVERY);
@@ -217,6 +223,31 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
                         .to_session(agent_id, session, TermServerMessage::Exit { code, error })
                         .await;
                     state.hub.remove_session(session).await;
+                }
+                AgentMessage::FilesOpened { session } => {
+                    state
+                        .hub
+                        .to_files(agent_id, session, FilesServerMessage::Opened)
+                        .await;
+                }
+                AgentMessage::FilesClosed { session, error } => {
+                    state
+                        .hub
+                        .to_files(agent_id, session, FilesServerMessage::Closed { error })
+                        .await;
+                    state.hub.remove_files(session).await;
+                }
+                AgentMessage::FileReply { session, id, reply } => {
+                    state
+                        .hub
+                        .to_files(agent_id, session, FilesServerMessage::Reply { id, reply })
+                        .await;
+                }
+                AgentMessage::Metrics(metrics) => {
+                    state.hub.publish_metrics(agent_id, metrics).await
+                }
+                AgentMessage::Inventory(inventory) => {
+                    state.db.agent_inventory(agent_id, &inventory)?
                 }
                 AgentMessage::Hello { .. } | AgentMessage::Enroll { .. } => {
                     tracing::warn!(%agent_id, "ignoring repeated handshake message");
