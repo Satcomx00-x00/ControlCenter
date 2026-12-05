@@ -73,6 +73,34 @@ pub struct KyberStatus {
     /// Host name or IP clients should use, if the agent was told one
     /// (VPN address, public DNS name). `None` = let the server pick.
     pub public_host: Option<String>,
+    /// Set once the agent configured this controller for Control Center.
+    #[serde(default)]
+    pub managed: Option<KyberManaged>,
+    /// Last configuration failure, if any.
+    #[serde(default)]
+    pub setup_error: Option<String>,
+}
+
+/// How the agent configured the local Kyber controller.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KyberManaged {
+    /// OIDC issuer the controller trusts (the server's external URL).
+    pub issuer: String,
+    /// Names in the controller's TLS certificate.
+    pub names: Vec<String>,
+    /// Certificate expiry, unix seconds.
+    pub cert_expires: i64,
+}
+
+/// What the server wants the controller to look like.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KyberSetup {
+    pub issuer: String,
+    /// OIDC client id = expected token audience, unique per machine.
+    pub client_id: String,
+    pub ca_pem: String,
+    /// Names for the controller certificate.
+    pub names: Vec<String>,
 }
 
 /// State that changes over time, re-sent whenever it changes.
@@ -110,6 +138,10 @@ pub enum AgentMessage {
         code: Option<u32>,
         error: Option<String>,
     },
+    /// Certificate signing request for the Kyber controller (answer to `KyberSetup`).
+    KyberCsr {
+        csr_pem: String,
+    },
     Pong,
 }
 
@@ -143,6 +175,18 @@ pub enum ServerMessage {
     },
     ShellClose {
         session: SessionId,
+    },
+    /// Configure the local Kyber controller: the agent answers with `KyberCsr`.
+    KyberSetup(KyberSetup),
+    /// Signed controller certificate (leaf + CA), for the last `KyberCsr`.
+    KyberCert {
+        setup: KyberSetup,
+        cert_pem: String,
+        expires: i64,
+    },
+    /// The server refused to configure Kyber (reason for the operator).
+    KyberSetupFailed {
+        reason: String,
     },
     Ping,
 }
@@ -223,10 +267,40 @@ pub struct ConnectRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub enum ConnectResponse {
-    /// Open this URL: the Kyber web client with a short-lived token.
-    Desktop { url: String, expires_at: i64 },
+    /// Open `url` (the Kyber web client; it renews its token itself), or start
+    /// the native client with `native`.
+    Desktop {
+        url: String,
+        expires_at: i64,
+        native: NativeDesktop,
+    },
     /// Open the terminal WebSocket at this path on the server.
     Shell { ws_path: String },
+}
+
+/// Arguments for the native `kyclient` (`--auth-oidc-token`, refresh through
+/// `--kyhub-url` / `--kyhub-machine-id` / `--auth-oidc-refresh-token`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeDesktop {
+    pub host: String,
+    pub port: u16,
+    pub token: String,
+    pub refresh_token: String,
+    pub kyhub_url: String,
+    pub machine_id: AgentId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshConnectionRequest {
+    pub refresh_token: String,
+}
+
+/// kyhub-compatible `:refresh-connection` answer, as Kyber's clients expect it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshConnectionResponse {
+    pub auth_token: String,
+    pub auth_refresh_token: String,
+    pub auth_token_expires_at: String,
 }
 
 pub mod b64 {

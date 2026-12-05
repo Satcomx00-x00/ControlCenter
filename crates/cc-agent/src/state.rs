@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use cc_proto::AgentId;
+use cc_proto::{AgentId, KyberManaged};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +20,12 @@ pub struct State {
     /// Address viewers use for this machine's Kyber controller (overrides VPN detection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_host: Option<String>,
+    /// Name of the Kyber service to restart after configuring it (default "kyber").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kyber_service: Option<String>,
+    /// How this agent configured the local Kyber controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kyber_managed: Option<KyberManaged>,
 }
 
 pub fn default_dir() -> PathBuf {

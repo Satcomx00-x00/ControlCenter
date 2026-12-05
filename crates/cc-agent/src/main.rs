@@ -1,6 +1,7 @@
 mod conn;
 mod desktop;
 mod kyber;
+mod kyber_setup;
 mod service;
 mod shell;
 mod state;

@@ -3,7 +3,9 @@ mod api;
 mod auth;
 mod config;
 mod db;
+mod desktop;
 mod hub;
+mod oidc;
 mod pki;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -71,12 +73,17 @@ pub struct AppState {
     pub hub: Hub,
     pub keys: Arc<SessionKeys>,
     pub pki: Arc<Pki>,
+    pub oidc: Arc<oidc::OidcKeys>,
 }
 
 fn open(config: &Config) -> anyhow::Result<(Db, Pki)> {
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("creating {}", config.data_dir.display()))?;
-    let pki = Pki::load_or_create(&config.data_dir.join("pki"), &config.cert_names())?;
+    let pki = Pki::load_or_create(
+        &config.data_dir.join("pki"),
+        &config.cert_names(),
+        &config.ca_permitted(),
+    )?;
     let db = Db::open(&config.data_dir.join("cc-server.db"))?;
     Ok((db, pki))
 }
@@ -181,12 +188,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         hub: Hub::default(),
         keys: Arc::new(keys),
         pki: Arc::new(pki),
+        oidc: Arc::new(oidc::OidcKeys::load_or_create(&config.data_dir)?),
     };
+    tracing::info!(issuer = %config.external_url(), "OIDC issuer for Kyber controllers");
 
     let api = Router::new()
         .route("/login", post(api::login))
         .route("/machines", get(api::machines))
+        .route("/logout", post(desktop::logout))
         .route("/machines/{id}/shell", get(api::shell_ws))
+        .route("/machines/{id}/connect", post(desktop::connect))
         // Bearer tokens only (no cookies), so any origin may call the API:
         // the Tauri and mobile apps run on their own origins.
         .layer(CorsLayer::permissive());
@@ -194,6 +205,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/agent/ws", get(agent_ws::handler))
         .route("/ca.pem", get(api::ca_pem))
+        .route("/.well-known/openid-configuration", get(oidc::discovery))
+        .route("/oidc/jwks", get(oidc::jwks))
+        // Called cross-origin by the Kyber web client (no cookies).
+        .route(
+            "/kyhub/machines/{action}",
+            post(desktop::refresh_connection).layer(CorsLayer::permissive()),
+        )
         .nest("/api", api);
     if let Some(ui) = &config.ui_dir {
         app =

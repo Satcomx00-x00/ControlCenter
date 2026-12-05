@@ -13,7 +13,9 @@ use axum::{
     },
     response::Response,
 };
-use cc_proto::{AgentId, AgentMessage, ServerMessage, TermServerMessage};
+use cc_proto::{
+    AgentId, AgentMessage, KyberSetup, MachineStatus, ServerMessage, TermServerMessage,
+};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
@@ -139,7 +141,13 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
     let (tx, mut rx) = mpsc::channel::<ServerMessage>(256);
     if let Some(old) = state
         .hub
-        .register(agent_id, AgentHandle { conn_id, tx })
+        .register(
+            agent_id,
+            AgentHandle {
+                conn_id,
+                tx: tx.clone(),
+            },
+        )
         .await
     {
         tracing::warn!(%agent_id, "replacing an older connection of the same agent");
@@ -160,6 +168,7 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
         anyhow::Ok(())
     };
 
+    let mut kyber = KyberSetupState::default();
     let reader = async {
         while let Some(frame) = stream.next().await {
             let text = match frame? {
@@ -175,7 +184,16 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
                 }
             };
             match msg {
-                AgentMessage::Status(status) => state.db.agent_status(agent_id, &status)?,
+                AgentMessage::Status(status) => {
+                    state.db.agent_status(agent_id, &status)?;
+                    if let Some(msg) = kyber.on_status(&state, agent_id, &addr, &status)? {
+                        tx.send(msg).await?;
+                    }
+                }
+                AgentMessage::KyberCsr { csr_pem } => {
+                    let msg = kyber.on_csr(&state, agent_id, &csr_pem);
+                    tx.send(msg).await?;
+                }
                 AgentMessage::Pong => state.db.touch_agent(agent_id)?,
                 AgentMessage::ShellOpened { session } => {
                     state
@@ -216,4 +234,112 @@ async fn run(mut socket: WebSocket, addr: SocketAddr, state: AppState) -> anyhow
     let _ = state.db.touch_agent(agent_id);
     tracing::info!(%agent_id, "agent disconnected");
     result
+}
+
+/// Drives Kyber controller configuration for one agent connection.
+#[derive(Default)]
+struct KyberSetupState {
+    /// Setup sent to the agent, waiting for its CSR.
+    pending: Option<KyberSetup>,
+    /// Last time a setup was sent, to avoid loops when it keeps failing.
+    last_attempt: Option<std::time::Instant>,
+}
+
+const RETRY_AFTER: Duration = Duration::from_secs(600);
+const RENEW_BEFORE_SECS: i64 = 30 * 86400;
+
+impl KyberSetupState {
+    fn on_status(
+        &mut self,
+        state: &AppState,
+        agent_id: AgentId,
+        addr: &SocketAddr,
+        status: &MachineStatus,
+    ) -> anyhow::Result<Option<ServerMessage>> {
+        let Some(kyber) = &status.kyber else {
+            return Ok(None);
+        };
+        let host = kyber
+            .public_host
+            .clone()
+            .unwrap_or_else(|| addr.ip().to_string());
+        let names = vec![host.clone()];
+        let issuer = state.config.external_url();
+        let up_to_date = kyber.managed.as_ref().is_some_and(|m| {
+            m.issuer == issuer
+                && m.names == names
+                && m.cert_expires > crate::db::now() + RENEW_BEFORE_SECS
+        });
+        if up_to_date || self.last_attempt.is_some_and(|t| t.elapsed() < RETRY_AFTER) {
+            return Ok(None);
+        }
+        self.last_attempt = Some(std::time::Instant::now());
+
+        // The controller certificate must not cover the server's own names or
+        // another machine's address, or the CA must not vouch for it at all.
+        let taken_by_other = state.db.machines()?.iter().any(|m| {
+            m.id != agent_id
+                && m.status
+                    .as_ref()
+                    .and_then(|s| s.kyber.as_ref())
+                    .and_then(|k| k.managed.as_ref())
+                    .is_some_and(|k| k.names.contains(&host))
+        });
+        let refusal = if state.config.cert_names().contains(&host) {
+            Some(format!("{host} is the server's own name"))
+        } else if taken_by_other {
+            Some(format!(
+                "{host} is already used by another machine's Kyber certificate"
+            ))
+        } else if !state.pki.permits(&host) {
+            Some(format!(
+                "{host} is outside the CA's permitted names (ca_permitted)"
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            tracing::warn!(%agent_id, %reason, "not configuring Kyber");
+            return Ok(Some(ServerMessage::KyberSetupFailed { reason }));
+        }
+
+        let setup = KyberSetup {
+            issuer,
+            client_id: crate::oidc::client_id(agent_id),
+            ca_pem: state.pki.ca_pem.clone(),
+            names,
+        };
+        tracing::info!(%agent_id, names = ?setup.names, "asking agent to configure Kyber");
+        self.pending = Some(setup.clone());
+        Ok(Some(ServerMessage::KyberSetup(setup)))
+    }
+
+    fn on_csr(&mut self, state: &AppState, agent_id: AgentId, csr_pem: &str) -> ServerMessage {
+        let Some(setup) = self.pending.take() else {
+            return ServerMessage::KyberSetupFailed {
+                reason: "unexpected CSR".into(),
+            };
+        };
+        match state.pki.sign_controller_csr(csr_pem, &setup.names) {
+            Ok((cert_pem, expires)) => {
+                state.db.audit(
+                    "agent",
+                    "kyber.cert",
+                    Some(&agent_id.to_string()),
+                    Some(&setup.names.join(",")),
+                );
+                ServerMessage::KyberCert {
+                    setup,
+                    cert_pem,
+                    expires,
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%agent_id, "refusing Kyber CSR: {err:#}");
+                ServerMessage::KyberSetupFailed {
+                    reason: format!("{err:#}"),
+                }
+            }
+        }
+    }
 }

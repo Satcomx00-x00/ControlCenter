@@ -10,6 +10,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 futures-util = "0.3.34"
 hex = "0.4.3"
 if-addrs = "0.15.0"
+rcgen = "0.14.11"
 rustls = "0.23.48"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -17,6 +18,7 @@ sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 toml = "1.2.3"
+toml_edit = "0.25.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
@@ -33,3 +35,6 @@ portable-pty = "0.9.0"
 # DEVELOPMENT ONLY: open shells as the agent's own user without checking any
 # credentials. Never enable in a release build.
 dev-shell = []
+# DEVELOPMENT ONLY: configure Kyber without touching the system (no CA in the
+# OS trust store, no Kyber service restart). For tests against a config copy.
+dev-kyber = []

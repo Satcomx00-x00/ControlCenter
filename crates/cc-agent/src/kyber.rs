@@ -68,15 +68,21 @@ pub fn vpn_address() -> Option<String> {
         .map(|ip| ip.to_string())
 }
 
+/// The Kyber config file: the override from the agent state, or a standard location.
+pub fn config_path(config_override: Option<&PathBuf>) -> Option<PathBuf> {
+    match config_override {
+        Some(p) => p.exists().then(|| p.clone()),
+        None => candidate_configs().into_iter().find(|p| p.exists()),
+    }
+}
+
 /// `config_override` and `host_override` come from the agent's state file.
+/// `managed` / `setup_error` are filled in by the caller.
 pub fn detect(
     config_override: Option<&PathBuf>,
     host_override: Option<&str>,
 ) -> Option<KyberStatus> {
-    let path = match config_override {
-        Some(p) => p.exists().then(|| p.clone()),
-        None => candidate_configs().into_iter().find(|p| p.exists()),
-    }?;
+    let path = config_path(config_override)?;
     let port = std::fs::read_to_string(&path)
         .map(|t| controller_port(&t))
         .unwrap_or(DEFAULT_PORT);
@@ -89,6 +95,8 @@ pub fn detect(
         port,
         running,
         public_host: host_override.map(str::to_string).or_else(vpn_address),
+        managed: None,
+        setup_error: None,
     })
 }
 

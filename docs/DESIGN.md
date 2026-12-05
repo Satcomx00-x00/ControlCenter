@@ -26,12 +26,14 @@ accept, and opens Kyber's web client or native client.
 - Enrollment token: `cc1.<secret>.<CA sha256>`. The agent accepts the server only if the TLS chain includes the CA with that fingerprint **and** the leaf certificate verifies against that CA. The token works for one machine (configurable) and expires (24 h by default).
 - After enrollment, each agent holds its own random secret; the server stores only its SHA-256.
 - Operators log in with local accounts (argon2 password hashes). The server returns a bearer token (HS256 JWT signed with a key kept on the server). OIDC comes later.
-- Kyber: the server signs short-lived **RS256** JWTs, and each controller holds only the public key. Basic auth is turned off after installation.
+- Kyber: `cc-server` is a minimal **OIDC provider** (`/.well-known/openid-configuration`, `/oidc/jwks`, RS256 key in `data_dir/oidc.key`). Each controller's OIDC backend trusts it as issuer, with `client_id` = `audience` = `cc-machine-<agent id>`, so a token works on exactly one machine. Controllers fetch the JWKS over HTTPS through the OS trust store, which is why the agent adds the CA there.
+- Name constraints: the CA may only vouch for `ca_permitted` (by default the server's names, 100.64.0.0/10, localhost and 127.0.0.0/8). They are fixed when the CA is created. Leaf certificates carry names in the SAN only, with a fixed CN.
 
 ## Connecting to a machine
 
 - **Connect** opens the desktop when the machine has a display (a login or lock screen counts) and Kyber is running. Otherwise it opens the shell. An **Open shell** button is always available.
-- **Desktop**: the Kyber web client at `https://<host>:<port>/webclient/#kyber=<token>`. The desktop app uses the native `kyclient` when it is installed.
+- **Desktop**: `POST /api/machines/{id}/connect` returns the Kyber web client URL `https://<host>:<port>/webclient/#kyber=<envelope>`. The envelope is Kyber's handoff format: a 5-minute access token, a refresh token, `kyhub_url` and the machine id. It also returns the arguments for the native `kyclient` (`--auth-oidc-token`, `--auth-oidc-refresh-token`, `--kyhub-url`, `--kyhub-machine-id`).
+- **Refresh**: the Kyber clients renew tokens through `POST /kyhub/machines/{id}:refresh-connection`, which is kyhub-compatible. Refresh tokens rotate on each use and are bound to one machine. They stop working at logout (`POST /api/logout`) and when the operator's login expires.
 - **Shell**: the operator enters an OS username and password. The agent checks them with the OS (PAM `login` service on Linux and macOS; `LogonUserW` on Windows), then starts a PTY running as that user (`su - user` as root; ConPTY plus `CreateProcessAsUserW` on Windows). Credentials are never stored or logged.
 - **Files**: a file browser running as that same OS user; files travel in chunks through the server.
 - **Metrics**: live only. **Inventory**: the latest snapshot is stored and can be searched.
@@ -40,6 +42,8 @@ accept, and opens Kyber's web client or native client.
 
 ## Kyber management (agent)
 
+- The agent reports Kyber (port, running, address, `managed`, `setup_error`). When it is not configured for this server, the server sends `KyberSetup`, and the agent replies with a CSR. The key is generated on the machine and never leaves it. The server signs the machine's address only, after checking that it is permitted, is not the server's own name, and is not used by another machine. Certificates last 397 days and are renewed 30 days before expiry.
+- The agent then installs the CA in the OS trust store (certutil, update-ca-certificates or update-ca-trust, security). It writes `cc-controller.pem` and `cc-controller.key` next to `kyber_config.toml`, readable only by SYSTEM and Administrators or by the config file's owner. It sets `tls_cert`/`tls_key` and `[kycontroller.auth.oidc]` in the config without touching anything else, keeps `kyber_config.toml.cc-backup`, and restarts the `kyber` service (on macOS: by hand for now).
 - Windows: installs Kyber silently when an operator asks, with `/BASIC=1` and a random password. Then it rewrites `kyber_config.toml`: Basic off, RS256 JWT on, the CA-issued certificate, a backup of the old file and a service restart.
 - Linux and macOS: Kyber publishes no packages for them, so the agent only detects and configures an existing install.
 
@@ -69,7 +73,8 @@ only the pinned CA, so it never reads the system certificate store.
 ## Roadmap
 
 1. ✅ Server, agent and protocol, with enrollment and the shell
-2. Desktop handoff and Kyber configuration (private-CA certificates for controllers)
+2. ✅ Desktop handoff and Kyber configuration (OIDC provider, controller certificates)
+   2b. Kyber silent install on Windows, operator-triggered
 3. File transfer, inventory, live metrics
 4. Tags
 5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)

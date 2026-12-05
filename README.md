@@ -3,7 +3,7 @@
 Remote administration for Windows, Linux and macOS, written in Rust, with remote desktop through
 [Kyber](https://kyber-27201e.gitlab.io/docs/). See [docs/DESIGN.md](docs/DESIGN.md).
 
-Status: **step 1 is done**: the server, the agent, enrollment, and remote shells as an OS user. There is no UI yet.
+Status: **steps 1 and 2 are done**: the server, the agent, enrollment, remote shells as an OS user, and Kyber desktop handoff with automatic controller configuration. There is no UI yet.
 
 ## Quick start (development)
 
@@ -28,7 +28,11 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `POST /api/login` `{username,password}` | → `{token, expires_at}` |
 | `GET /api/machines` (Bearer) | machines with online state, desktop state and Kyber status |
 | `GET /api/machines/{id}/shell` (WebSocket) | first message `{"type":"auth","token","cols","rows","credentials":{"username","password"}}`, then `input` / `resize`; the server replies `opened`, `output`, `exit` (data is base64) |
-| `GET /ca.pem` | the server's CA |
+| `POST /api/machines/{id}/connect` `{"mode":"auto"\|"desktop"\|"shell"}` | `{"mode":"desktop","url",...,"native":{...}}` or `{"mode":"shell","ws_path"}` |
+| `POST /api/logout` (Bearer) | ends the operator's desktop sessions |
+| `POST /kyhub/machines/{id}:refresh-connection` | token refresh, called by Kyber's clients |
+| `GET /.well-known/openid-configuration`, `GET /oidc/jwks` | OIDC provider for the Kyber controllers |
+| `GET /ca.pem` | the server's CA (install it on operator devices) |
 | `GET /agent/ws` | agent connection |
 
 ## Building release agents
@@ -50,6 +54,10 @@ cargo test --workspace
 # end-to-end (Windows): server + agent built with the dev-shell feature + API + terminal
 cargo build -p cc-server && cargo build -p cc-agent --features dev-shell --target-dir target/devshell
 uv run --with websockets scripts/e2e.py . <empty work dir>
+# desktop flow on a copy of the local kyber_config.toml (needs openssl in PATH)
+cargo build -p cc-agent --features dev-shell,dev-kyber --target-dir target/devshell
+uv run --with websockets --with pyjwt --with cryptography scripts/e2e_desktop.py . <empty work dir>
 ```
 
-`dev-shell` skips the OS credential check. Use it only for local tests, never in a release build.
+`dev-shell` skips the OS credential check. `dev-kyber` skips the trust-store change and the Kyber service restart.
+Use them only for local tests, never in a release build.

@@ -37,6 +37,15 @@ CREATE TABLE IF NOT EXISTS agents (
     last_seen   INTEGER NOT NULL,
     created_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS desktop_sessions (
+    id           TEXT PRIMARY KEY,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    operator     TEXT NOT NULL,
+    agent_id     TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    revoked      INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS audit (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
     ts     INTEGER NOT NULL,
@@ -209,6 +218,61 @@ impl Db {
             }
             Ok(out)
         })
+    }
+
+    // ----- desktop sessions -----
+
+    pub fn insert_desktop_session(
+        &self,
+        id: &str,
+        refresh_hash: &str,
+        operator: &str,
+        agent: AgentId,
+        expires_at: i64,
+    ) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO desktop_sessions (id, refresh_hash, operator, agent_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, refresh_hash, operator, agent.to_string(), now(), expires_at],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Rotates a refresh token: if `old_hash` names a live session of `agent`
+    /// whose operator still exists, replaces it with `new_hash` and returns the operator.
+    pub fn rotate_desktop_refresh(
+        &self,
+        agent: AgentId,
+        old_hash: &str,
+        new_hash: &str,
+    ) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            let row: Option<(String, String)> = c
+                .query_row(
+                    "SELECT s.id, s.operator FROM desktop_sessions s JOIN operators o ON o.username = s.operator
+                     WHERE s.refresh_hash = ?1 AND s.agent_id = ?2 AND s.revoked = 0 AND s.expires_at > ?3",
+                    params![old_hash, agent.to_string(), now()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((id, operator)) = row else { return Ok(None) };
+            c.execute("UPDATE desktop_sessions SET refresh_hash = ?2 WHERE id = ?1", params![id, new_hash])?;
+            Ok(Some(operator))
+        })
+    }
+
+    pub fn revoke_desktop_sessions(&self, operator: &str) -> anyhow::Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE desktop_sessions SET revoked = 1 WHERE operator = ?1 AND revoked = 0",
+                [operator],
+            )
+        })
+    }
+
+    pub fn machine(&self, id: AgentId) -> anyhow::Result<Option<Machine>> {
+        Ok(self.machines()?.into_iter().find(|m| m.id == id))
     }
 
     // ----- audit -----

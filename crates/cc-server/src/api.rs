@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::{AppState, auth};
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

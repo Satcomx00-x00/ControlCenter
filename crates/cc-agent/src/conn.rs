@@ -8,8 +8,10 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, sync::mpsc};
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
+use std::sync::Arc;
+
 use crate::{
-    desktop, kyber,
+    desktop, kyber, kyber_setup,
     shell::Shells,
     state::{self, State},
     tls,
@@ -138,6 +140,8 @@ pub async fn enroll(dir: &std::path::Path, server: &str, token: &str) -> anyhow:
                 secret,
                 kyber_config: None,
                 public_host: None,
+                kyber_service: None,
+                kyber_managed: None,
             };
             state.save(dir)?;
             let _ = ws.close(None).await;
@@ -148,11 +152,25 @@ pub async fn enroll(dir: &std::path::Path, server: &str, token: &str) -> anyhow:
     }
 }
 
-fn status(state: &State) -> MachineStatus {
+/// Last Kyber configuration error, reported in the status until a setup succeeds.
+type SetupError = Arc<std::sync::Mutex<Option<String>>>;
+
+fn status(dir: &std::path::Path, fallback: &State, setup_error: &SetupError) -> MachineStatus {
+    // Re-read the state: Kyber setup updates it while connected.
+    let state = State::load(dir).unwrap_or_else(|_| fallback.clone());
     let (desktop, logged_in_users) = desktop::detect();
+    let kyber =
+        kyber::detect(state.kyber_config.as_ref(), state.public_host.as_deref()).map(|mut k| {
+            k.managed = kyber_setup::current(&state);
+            k.setup_error = setup_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            k
+        });
     MachineStatus {
         desktop,
-        kyber: kyber::detect(state.kyber_config.as_ref(), state.public_host.as_deref()),
+        kyber,
         logged_in_users,
     }
 }
@@ -163,7 +181,7 @@ pub async fn run_forever(dir: PathBuf) -> anyhow::Result<()> {
     loop {
         let state = State::load(&dir)?;
         let started = std::time::Instant::now();
-        match session(&state).await {
+        match session(&dir, &state).await {
             Ok(()) => tracing::info!("disconnected"),
             Err(err) => tracing::warn!("connection error: {err:#}"),
         }
@@ -176,7 +194,7 @@ pub async fn run_forever(dir: PathBuf) -> anyhow::Result<()> {
     }
 }
 
-async fn session(state: &State) -> anyhow::Result<()> {
+async fn session(dir: &std::path::Path, state: &State) -> anyhow::Result<()> {
     let mut ws = connect(&state.server, &state.ca_fingerprint).await?;
     send(
         &mut ws,
@@ -196,6 +214,10 @@ async fn session(state: &State) -> anyhow::Result<()> {
     let (mut sink, mut stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<AgentMessage>(512);
     let mut shells = Shells::new(out_tx.clone());
+    let setup_error: SetupError = Arc::default();
+    // Wakes the status loop right away (e.g. after Kyber was configured).
+    let status_now = Arc::new(tokio::sync::Notify::new());
+    let mut pending_setup: Option<kyber_setup::Pending> = None;
 
     let writer = async {
         while let Some(msg) = out_rx.recv().await {
@@ -209,9 +231,12 @@ async fn session(state: &State) -> anyhow::Result<()> {
         let mut last: Option<MachineStatus> = None;
         let mut tick = tokio::time::interval(STATUS_EVERY);
         loop {
-            tick.tick().await;
-            let st = state.clone();
-            let now = tokio::task::spawn_blocking(move || status(&st)).await?;
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = status_now.notified() => {}
+            }
+            let (st, dir, err) = (state.clone(), dir.to_path_buf(), setup_error.clone());
+            let now = tokio::task::spawn_blocking(move || status(&dir, &st, &err)).await?;
             if last.as_ref() != Some(&now) {
                 out_tx.send(AgentMessage::Status(now.clone())).await?;
                 last = Some(now);
@@ -254,6 +279,49 @@ async fn session(state: &State) -> anyhow::Result<()> {
                     rows,
                 } => shells.resize(session, cols, rows),
                 ServerMessage::ShellClose { session } => shells.close(session),
+                ServerMessage::KyberSetup(setup) => match kyber_setup::make_csr(setup) {
+                    Ok((pending, csr_pem)) => {
+                        pending_setup = Some(pending);
+                        let _ = out_tx.send(AgentMessage::KyberCsr { csr_pem }).await;
+                    }
+                    Err(err) => {
+                        *setup_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(format!("{err:#}"));
+                        status_now.notify_one();
+                    }
+                },
+                ServerMessage::KyberCert {
+                    setup,
+                    cert_pem,
+                    expires,
+                } => {
+                    let Some(pending) = pending_setup.take().filter(|p| p.setup == setup) else {
+                        tracing::warn!(
+                            "ignoring a Kyber certificate that matches no pending request"
+                        );
+                        continue;
+                    };
+                    // Restarting Kyber takes seconds: do it off the message loop.
+                    let (dir, err, notify) =
+                        (dir.to_path_buf(), setup_error.clone(), status_now.clone());
+                    tokio::spawn(async move {
+                        let res = tokio::task::spawn_blocking(move || {
+                            kyber_setup::apply(&dir, pending, &cert_pem, expires)
+                        })
+                        .await;
+                        let res = res.map_err(anyhow::Error::from).and_then(|r| r);
+                        *err.lock().unwrap_or_else(|e| e.into_inner()) = res.err().map(|e| {
+                            tracing::warn!("configuring Kyber failed: {e:#}");
+                            format!("{e:#}")
+                        });
+                        notify.notify_one();
+                    });
+                }
+                ServerMessage::KyberSetupFailed { reason } => {
+                    tracing::warn!(%reason, "server refused to configure Kyber");
+                    *setup_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+                    status_now.notify_one();
+                }
                 ServerMessage::Welcome { .. } | ServerMessage::Rejected { .. } => {}
             }
         }

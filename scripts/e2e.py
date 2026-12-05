@@ -49,6 +49,9 @@ try:
     check("enroll with wrong CA fingerprint fails", bad.returncode != 0 and "pinned" in (bad.stderr + bad.stdout))
     ok = subprocess.run([AGENT, "--dir", agent_dir, "enroll", "--server", URL, "--token", token], capture_output=True, text=True)
     check("enroll succeeds", ok.returncode == 0)
+    # Never let the test agent find (and configure) the machine's real Kyber install.
+    with open(os.path.join(agent_dir, "state.toml"), "a") as f:
+        f.write('kyber_config = "no-such-dir/kyber_config.toml"' + chr(10))
     again = subprocess.run([AGENT, "--dir", agent_dir + "-2", "enroll", "--server", URL, "--token", token], capture_output=True, text=True)
     check("token cannot be reused", again.returncode != 0 and "rejected" in (again.stderr + again.stdout))
 
@@ -65,6 +68,7 @@ try:
     tok = login["token"]
     st, machines = api("GET", "/api/machines", tok=tok)
     check("one machine, online, with status", st == 200 and len(machines) == 1 and machines[0]["online"] and machines[0]["status"])
+    check("Kyber ignored (test config path)", machines[0]["status"]["kyber"] is None)
     m = machines[0]
     print("  machine:", m["info"]["hostname"], m["status"]["desktop"], m["status"]["kyber"])
 
