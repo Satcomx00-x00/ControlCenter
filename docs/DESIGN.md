@@ -43,6 +43,22 @@ accept, and opens Kyber's web client or native client.
 - Windows: installs Kyber silently when an operator asks, with `/BASIC=1` and a random password. Then it rewrites `kyber_config.toml`: Basic off, RS256 JWT on, the CA-issued certificate, a backup of the old file and a service restart.
 - Linux and macOS: Kyber publishes no packages for them, so the agent only detects and configures an existing install.
 
+## Agent binaries: no dependencies
+
+Each agent is a single file that needs nothing installed on the machine
+(no VC++ runtime, no OpenSSL, no libpam package). It may still run OS tools
+such as `su`, `loginctl` or `sc.exe`.
+
+| Target | Build | Runtime needs | Shell password check |
+|---|---|---|---|
+| Windows x64/arm64 | MSVC, static CRT (`+crt-static`) | built-in Windows DLLs only | `LogonUserW` |
+| Linux glibc x64/arm64 | `cargo zigbuild --target <arch>-unknown-linux-gnu.2.17` | glibc ≥ 2.17 (RHEL 7+, Debian 8+, Ubuntu 14.04+) | PAM, `libpam` loaded with `dlopen` only when a shell login is requested |
+| Linux musl x64/arm64 (Alpine) | `cargo zigbuild --target <arch>-unknown-linux-musl`, fully static | none | `/etc/shadow` with musl `crypt()` (sha512/sha256/md5/bcrypt; no LDAP/SSSD) |
+| macOS x64/arm64 | native build on macOS | system libraries only | PAM via `dlopen` |
+
+TLS uses rustls with aws-lc-rs, compiled into the binary. The agent trusts
+only the pinned CA, so it never reads the system certificate store.
+
 ## Distribution and updates
 
 - GitHub releases from `Satcomx00-x00/ControlCenter` (a public repository).

@@ -1,5 +1,13 @@
 //! Terminal sessions: one PTY + process per session, bridged to the server.
 
+#[cfg(all(unix, not(target_env = "musl")))]
+mod pam;
+#[cfg(all(unix, not(target_env = "musl")))]
+use pam::check as password_check;
+#[cfg(target_env = "musl")]
+mod shadow;
+#[cfg(target_env = "musl")]
+use shadow::check as password_check;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

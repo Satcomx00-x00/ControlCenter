@@ -31,6 +31,18 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `GET /ca.pem` | the server's CA |
 | `GET /agent/ws` | agent connection |
 
+## Building release agents
+
+Agents are single self-contained files (see [docs/DESIGN.md](docs/DESIGN.md#agent-binaries-no-dependencies)).
+Linux builds use [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) and zig, from any host:
+
+```sh
+cargo install cargo-zigbuild
+mise exec zig@latest -- cargo zigbuild --release -p cc-agent --target x86_64-unknown-linux-gnu.2.17
+mise exec zig@latest -- cargo zigbuild --release -p cc-agent --target x86_64-unknown-linux-musl
+cargo build --release -p cc-agent          # Windows (static CRT via .cargo/config.toml) / macOS
+```
+
 ## Tests
 
 ```sh
