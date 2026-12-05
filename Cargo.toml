@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["crates/cc-proto", "crates/cc-server", "crates/cc-agent"]

@@ -1,0 +1,228 @@
+//! SQLite storage. One connection behind a mutex: fine for ~200 machines.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::Context;
+use cc_proto::{AgentId, Machine, MachineInfo, MachineStatus};
+use rusqlite::{Connection, OptionalExtension, params};
+
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+
+pub fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS operators (
+    username   TEXT PRIMARY KEY,
+    pw_hash    TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS enroll_tokens (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    uses_left  INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id          TEXT PRIMARY KEY,
+    secret_hash TEXT NOT NULL,
+    info        TEXT NOT NULL,
+    status      TEXT,
+    remote_addr TEXT,
+    last_seen   INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts     INTEGER NOT NULL,
+    actor  TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT,
+    detail TEXT
+);
+"#;
+
+impl Db {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> anyhow::Result<T> {
+        let conn = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
+        Ok(f(&conn)?)
+    }
+
+    // ----- operators -----
+
+    pub fn upsert_operator(&self, username: &str, pw_hash: &str) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO operators (username, pw_hash, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(username) DO UPDATE SET pw_hash = excluded.pw_hash",
+                params![username, pw_hash, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn operator_hash(&self, username: &str) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT pw_hash FROM operators WHERE username = ?1",
+                [username],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    // ----- enrollment tokens -----
+
+    pub fn add_enroll_token(
+        &self,
+        token_hash: &str,
+        expires_at: i64,
+        uses: u32,
+    ) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO enroll_tokens (token_hash, expires_at, uses_left, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![token_hash, expires_at, uses, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Spends one use of the token. False if unknown, expired or used up.
+    pub fn consume_enroll_token(&self, token_hash: &str) -> anyhow::Result<bool> {
+        self.with(|c| {
+            let changed = c.execute(
+                "UPDATE enroll_tokens SET uses_left = uses_left - 1
+                 WHERE token_hash = ?1 AND uses_left > 0 AND expires_at > ?2",
+                params![token_hash, now()],
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    // ----- agents -----
+
+    pub fn insert_agent(
+        &self,
+        id: AgentId,
+        secret_hash: &str,
+        info: &MachineInfo,
+    ) -> anyhow::Result<()> {
+        let info = serde_json::to_string(info)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO agents (id, secret_hash, info, last_seen, created_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![id.to_string(), secret_hash, info, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn agent_secret_hash(&self, id: AgentId) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT secret_hash FROM agents WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn agent_connected(
+        &self,
+        id: AgentId,
+        info: &MachineInfo,
+        remote_addr: &str,
+    ) -> anyhow::Result<()> {
+        let info = serde_json::to_string(info)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE agents SET info = ?2, remote_addr = ?3, last_seen = ?4 WHERE id = ?1",
+                params![id.to_string(), info, remote_addr, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn agent_status(&self, id: AgentId, status: &MachineStatus) -> anyhow::Result<()> {
+        let status = serde_json::to_string(status)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE agents SET status = ?2, last_seen = ?3 WHERE id = ?1",
+                params![id.to_string(), status, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn touch_agent(&self, id: AgentId) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE agents SET last_seen = ?2 WHERE id = ?1",
+                params![id.to_string(), now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// All machines; `online` is filled in by the caller from the live hub.
+    pub fn machines(&self) -> anyhow::Result<Vec<Machine>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, info, status, remote_addr, last_seen FROM agents ORDER BY json_extract(info, '$.hostname')",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let id: String = r.get(0)?;
+                let info: String = r.get(1)?;
+                let status: Option<String> = r.get(2)?;
+                Ok((id, info, status, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (id, info, status, remote_addr, last_seen) = row?;
+                let (Ok(id), Ok(info)) = (id.parse(), serde_json::from_str(&info)) else { continue };
+                out.push(Machine {
+                    id,
+                    info,
+                    online: false,
+                    last_seen,
+                    remote_addr,
+                    status: status.and_then(|s| serde_json::from_str(&s).ok()),
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    // ----- audit -----
+
+    pub fn audit(&self, actor: &str, action: &str, target: Option<&str>, detail: Option<&str>) {
+        let res = self.with(|c| {
+            c.execute(
+                "INSERT INTO audit (ts, actor, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![now(), actor, action, target, detail],
+            )
+        });
+        if let Err(err) = res {
+            tracing::error!(%err, actor, action, "failed to write audit record");
+        }
+        tracing::info!(target: "audit", actor, action, target, detail);
+    }
+}

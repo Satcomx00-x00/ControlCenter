@@ -1,0 +1,209 @@
+mod agent_ws;
+mod api;
+mod auth;
+mod config;
+mod db;
+mod hub;
+mod pki;
+
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+use anyhow::Context;
+use axum::{
+    Router,
+    routing::{get, post},
+};
+use clap::{Parser, Subcommand};
+use tower_http::{
+    cors::CorsLayer,
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+
+use crate::{auth::SessionKeys, config::Config, db::Db, hub::Hub, pki::Pki};
+
+#[derive(Parser)]
+#[command(version, about = "Control Center server")]
+struct Cli {
+    /// Path to the config file.
+    #[arg(long, short, env = "CC_SERVER_CONFIG", default_value = default_config_path())]
+    config: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+fn default_config_path() -> &'static str {
+    if cfg!(unix) {
+        "/etc/cc-server/config.toml"
+    } else {
+        "cc-server.toml"
+    }
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Write a default config (if missing), create the CA and the database.
+    Init {
+        /// Names/IPs for the server certificate, e.g. the VPN IP.
+        #[arg(long = "name")]
+        names: Vec<String>,
+    },
+    /// Create or update an operator account (password read from the terminal
+    /// or from CC_PASSWORD).
+    UserAdd { username: String },
+    /// Create an enrollment token for new agents.
+    TokenCreate {
+        /// Validity in hours.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        /// How many machines may enroll with it.
+        #[arg(long, default_value_t = 1)]
+        uses: u32,
+    },
+    /// Run the server.
+    Serve,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub db: Db,
+    pub hub: Hub,
+    pub keys: Arc<SessionKeys>,
+    pub pki: Arc<Pki>,
+}
+
+fn open(config: &Config) -> anyhow::Result<(Db, Pki)> {
+    std::fs::create_dir_all(&config.data_dir)
+        .with_context(|| format!("creating {}", config.data_dir.display()))?;
+    let pki = Pki::load_or_create(&config.data_dir.join("pki"), &config.cert_names())?;
+    let db = Db::open(&config.data_dir.join("cc-server.db"))?;
+    Ok((db, pki))
+}
+
+fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
+    if path.exists() {
+        Config::load(path)
+    } else {
+        anyhow::bail!("{} not found: run `cc-server init` first", path.display())
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=warn".into()),
+        )
+        .init();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Init { names } => {
+            let config = if cli.config.exists() {
+                Config::load(&cli.config)?
+            } else {
+                let config = Config {
+                    public_names: names,
+                    ..Config::default()
+                };
+                if let Some(dir) = cli.config.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&cli.config, toml::to_string_pretty(&config)?)?;
+                println!("wrote {}", cli.config.display());
+                config
+            };
+            let (_, pki) = open(&config)?;
+            println!("CA fingerprint (sha256): {}", pki.ca_fingerprint);
+            println!("next: `cc-server user-add <name>`, then `cc-server token-create`");
+        }
+        Cmd::UserAdd { username } => {
+            let config = load_config(&cli.config)?;
+            let (db, _) = open(&config)?;
+            let password = match std::env::var("CC_PASSWORD") {
+                Ok(p) => p,
+                Err(_) => {
+                    let p = rpassword::prompt_password("password: ")?;
+                    anyhow::ensure!(
+                        p == rpassword::prompt_password("again: ")?,
+                        "passwords differ"
+                    );
+                    p
+                }
+            };
+            anyhow::ensure!(password.len() >= 8, "use at least 8 characters");
+            db.upsert_operator(&username, &auth::hash_password(&password)?)?;
+            db.audit("cli", "operator.upsert", Some(&username), None);
+            println!("operator {username} saved");
+        }
+        Cmd::TokenCreate { hours, uses } => {
+            let config = load_config(&cli.config)?;
+            let (db, pki) = open(&config)?;
+            let secret = auth::random_secret();
+            db.add_enroll_token(
+                &auth::sha256_hex(&secret),
+                db::now() + i64::from(hours) * 3600,
+                uses,
+            )?;
+            db.audit(
+                "cli",
+                "token.create",
+                None,
+                Some(&format!("hours={hours} uses={uses}")),
+            );
+            println!(
+                "{}",
+                auth::EnrollToken::format(&secret, &pki.ca_fingerprint)
+            );
+        }
+        Cmd::Serve => serve(load_config(&cli.config)?).await?,
+    }
+    Ok(())
+}
+
+async fn serve(config: Config) -> anyhow::Result<()> {
+    let (db, pki) = open(&config)?;
+    let keys = SessionKeys::load_or_create(&config.data_dir)?;
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
+        &pki.server_cert_path,
+        &pki.server_key_path,
+    )
+    .await
+    .context("loading server certificate")?;
+
+    let state = AppState {
+        config: Arc::new(config.clone()),
+        db,
+        hub: Hub::default(),
+        keys: Arc::new(keys),
+        pki: Arc::new(pki),
+    };
+
+    let api = Router::new()
+        .route("/login", post(api::login))
+        .route("/machines", get(api::machines))
+        .route("/machines/{id}/shell", get(api::shell_ws))
+        // Bearer tokens only (no cookies), so any origin may call the API:
+        // the Tauri and mobile apps run on their own origins.
+        .layer(CorsLayer::permissive());
+
+    let mut app = Router::new()
+        .route("/agent/ws", get(agent_ws::handler))
+        .route("/ca.pem", get(api::ca_pem))
+        .nest("/api", api);
+    if let Some(ui) = &config.ui_dir {
+        app =
+            app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
+    }
+    let app = app.layer(TraceLayer::new_for_http()).with_state(state);
+
+    tracing::info!(listen = %config.listen, "cc-server listening (https)");
+    axum_server::bind_rustls(config.listen, tls)
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+        .await?;
+    Ok(())
+}

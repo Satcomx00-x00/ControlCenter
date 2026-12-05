@@ -1,0 +1,67 @@
+# Control Center: design
+
+Remote administration of Windows, Linux and macOS machines, built in Rust.
+[Kyber](https://kyber-27201e.gitlab.io/docs/) provides remote desktop.
+Control Center provides everything else: the machine list, shells, files,
+inventory and Kyber's configuration.
+
+## Components
+
+| Component | Runs on | Role |
+|---|---|---|
+| `cc-server` | One Linux host, a systemd service with SQLite | Private CA, operator logins, agent hub, terminal relay, Kyber tokens, audit log |
+| `cc-agent` | Every machine, as a service (SYSTEM/root) | Outbound WebSocket to the server; reports OS, desktop state, Kyber and its VPN IP; runs shells; installs and configures Kyber |
+| Operator UI | Web (served by `cc-server`); Tauri 2 for desktop and Android | Leptos (Rust/WASM) |
+| `cc-proto` | Shared | Wire types (JSON over WebSocket) |
+
+Kyber stays an untouched dependency, licensed AGPL-3.0. Control Center never
+embeds or links Kyber code. It only signs the JWTs that Kyber controllers
+accept, and opens Kyber's web client or native client.
+
+## Network and trust
+
+- Agents connect **outbound** to `wss://server/agent/ws`, so the shell, files and inventory work behind NAT.
+- Kyber video needs a **direct** path to each controller (port 8080 by default) over a VPN overlay such as NetBird, Tailscale or WireGuard. The agent detects its VPN IP (100.64.0.0/10 or a WireGuard interface). An address set per machine takes priority.
+- `cc-server` runs a **private CA**. It issues the server's certificate and, from step 2, certificates for every Kyber controller. Operators install the CA once per device.
+- Enrollment token: `cc1.<secret>.<CA sha256>`. The agent accepts the server only if the TLS chain includes the CA with that fingerprint **and** the leaf certificate verifies against that CA. The token works for one machine (configurable) and expires (24 h by default).
+- After enrollment, each agent holds its own random secret; the server stores only its SHA-256.
+- Operators log in with local accounts (argon2 password hashes). The server returns a bearer token (HS256 JWT signed with a key kept on the server). OIDC comes later.
+- Kyber: the server signs short-lived **RS256** JWTs, and each controller holds only the public key. Basic auth is turned off after installation.
+
+## Connecting to a machine
+
+- **Connect** opens the desktop when the machine has a display (a login or lock screen counts) and Kyber is running. Otherwise it opens the shell. An **Open shell** button is always available.
+- **Desktop**: the Kyber web client at `https://<host>:<port>/webclient/#kyber=<token>`. The desktop app uses the native `kyclient` when it is installed.
+- **Shell**: the operator enters an OS username and password. The agent checks them with the OS (PAM `login` service on Linux and macOS; `LogonUserW` on Windows), then starts a PTY running as that user (`su - user` as root; ConPTY plus `CreateProcessAsUserW` on Windows). Credentials are never stored or logged.
+- **Files**: a file browser running as that same OS user; files travel in chunks through the server.
+- **Metrics**: live only. **Inventory**: the latest snapshot is stored and can be searched.
+- **Tags**: free-form, with filters by tag, OS, online status and desktop state.
+- **Audit log**: logins, shell open and close, desktop sessions, file operations, Kyber installs and agent updates. Shell contents are not recorded.
+
+## Kyber management (agent)
+
+- Windows: installs Kyber silently when an operator asks, with `/BASIC=1` and a random password. Then it rewrites `kyber_config.toml`: Basic off, RS256 JWT on, the CA-issued certificate, a backup of the old file and a service restart.
+- Linux and macOS: Kyber publishes no packages for them, so the agent only detects and configures an existing install.
+
+## Distribution and updates
+
+- GitHub releases from `Satcomx00-x00/ControlCenter` (a public repository).
+- Agent setup: `mise use -g github:Satcomx00-x00/ControlCenter`, then run `cc-agent install --server URL --token T` once as admin. That enrolls the machine, copies the binary to a fixed system path and registers a service.
+- Updates: the server pins a version. Agents download it from the GitHub release, check its **minisign** signature against a public key built into the agent, swap the binary and restart.
+- Releases also carry the Tauri desktop builds and a signed Android APK. iOS comes later.
+
+## Roadmap
+
+1. ✅ Server, agent and protocol, with enrollment and the shell
+2. Desktop handoff and Kyber configuration (private-CA certificates for controllers)
+3. File transfer, inventory, live metrics
+4. Tags
+5. Updates and release CI (also: build the Linux and macOS agents in CI, service logging)
+6. Leptos UI, Tauri and Android packaging (a minimal web UI may come earlier)
+
+## Known limits (v1)
+
+- A slow terminal viewer slows the other terminals on the same agent (one reader per agent).
+- A failed OS login (PAM or LogonUser delay of about 2 s) briefly delays other messages to that agent.
+- Windows: opening a shell for another user requires the agent to run as the LocalSystem service.
+  This path has not yet been tested on a real service install.

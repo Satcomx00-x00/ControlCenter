@@ -1,0 +1,4 @@
+/target
+*.db
+cc-server-data/
+cc-server.toml
