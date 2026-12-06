@@ -32,7 +32,8 @@ fn Facet(
         }
     };
     view! {
-        <button class="btn outline sm dashed" on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
+        <button class="btn outline sm dashed" aria-haspopup="true" aria-expanded=ui::expanded(menu)
+            on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
             <Icon name="list-filter"/>{label}
             {move || current().map(|l| view! { <span class="sep" style="width:1px;height:16px;background:hsl(var(--border))"></span><span class="badge secondary">{l}</span> })}
         </button>
@@ -40,7 +41,8 @@ fn Facet(
             {options.iter().map(|(k, l)| {
                 let k = *k;
                 view! {
-                    <button class="menu-item" on:click=move |_| value.set(if value.get_untracked() == k { String::new() } else { k.to_string() })>
+                    <button class="menu-item" aria-pressed=move || (value.get() == k).to_string()
+                        on:click=move |_| value.set(if value.get_untracked() == k { String::new() } else { k.to_string() })>
                         {*l}
                         <span class="check">{move || (value.get() == k).then(|| view! { <Icon name="check" class="sm"/> })}</span>
                     </button>
@@ -72,6 +74,7 @@ pub fn Machines() -> impl IntoView {
     let tag_filter = RwSignal::new(initial_tags);
 
     let machines = RwSignal::new(None::<Vec<Machine>>);
+    let error = RwSignal::new(None::<String>);
     let selected = RwSignal::new(HashSet::<AgentId>::new());
     let generation = StoredValue::new(0u32);
 
@@ -107,8 +110,9 @@ pub fn Machines() -> impl IntoView {
                         })
                     });
                     machines.set(Some(l));
+                    error.set(None);
                 }
-                Err(e) => ui::toast_err(e.message),
+                Err(e) => error.set(Some(e.message)),
             }
         });
     };
@@ -226,10 +230,14 @@ pub fn Machines() -> impl IntoView {
                     <p class="desc">"Every enrolled machine. Search also matches installed software and IP addresses."</p>
                 </div>
             </div>
-            <div class="row wrap">
-                <div class="input-icon" style="flex:1 1 260px;max-width:360px">
-                    <Icon name="search"/>
-                    <input class="input sm search" type="search" placeholder="Search name, OS, IP, software, tag…" bind:value=search/>
+            <div class="row wrap" style="align-items:flex-end">
+                <div class="field" style="flex:1 1 260px;max-width:360px">
+                    <label class="label" for="machine-search">"Search"</label>
+                    <div class="input-icon">
+                        <Icon name="search"/>
+                        <input id="machine-search" class="input sm search" type="search"
+                            placeholder="Name, OS, IP, software or tag" bind:value=search/>
+                    </div>
                 </div>
                 <Facet label="System" value=os options=vec![("windows", "Windows"), ("linux", "Linux"), ("macos", "macOS")]/>
                 <Facet label="Status" value=online options=vec![("true", "Online"), ("false", "Offline")]/>
@@ -246,18 +254,31 @@ pub fn Machines() -> impl IntoView {
                         move || tag_filter.with(|f| f.iter().any(|x| x.eq_ignore_ascii_case(&name)))
                     };
                     view! {
-                        <button class="badge outline tag" class:on=on.clone() class:secondary=on on:click=move |_| toggle_tag(name.clone())>
+                        <button class="badge outline tag" class:on=on.clone() class:secondary=on.clone()
+                            aria-pressed=move || on().to_string() title="Show only machines with this tag"
+                            on:click=move |_| toggle_tag(name.clone())>
                             <Icon name="tag" class="sm"/>{t.tag.clone()}<span class="muted">{t.machines}</span>
                         </button>
                     }
                 }).collect_view()}
             </div>
+            {move || error.get().map(|e| view! {
+                <ui::ErrorAlert message=format!("Could not load machines: {e}") next="Retrying every 5 seconds."/>
+            })}
             {move || match machines.get() {
-                None => view! { <div class="skeleton" style="height:240px"></div> }.into_any(),
-                Some(list) if list.is_empty() => view! {
+                None => view! { <ui::Loading what="machines" height=240/> }.into_any(),
+                Some(list) if list.is_empty() && filtered() => view! {
                     <div class="card">
                         <ui::EmptyState icon="search" title="No machine matches".into()>
-                            "Change the filters, or enroll a machine with "<code>"cc-agent install"</code>"."
+                            <button class="btn outline sm" on:click=reset>"Clear search and filters"</button>
+                        </ui::EmptyState>
+                    </div>
+                }.into_any(),
+                Some(list) if list.is_empty() => view! {
+                    <div class="card">
+                        <ui::EmptyState icon="server" title="No machine enrolled yet".into()>
+                            "Create a token with "<code>"cc-server token create"</code>", then run "
+                            <code>"cc-agent install"</code>" on the machine."
                         </ui::EmptyState>
                     </div>
                 }.into_any(),
@@ -270,7 +291,7 @@ pub fn Machines() -> impl IntoView {
                                     <th class="shrink"><input type="checkbox" class="checkbox" aria-label="Select all"
                                         prop:checked=all_selected prop:indeterminate=some_selected on:change=select_all/></th>
                                     <th>"Machine"</th><th class="hide-sm">"System"</th><th class="hide-sm">"Desktop"</th>
-                                    <th class="hide-sm">"Kyber"</th><th>"Tags"</th><th class="hide-sm">"Agent"</th><th class="shrink"></th>
+                                    <th class="hide-sm">"Kyber"</th><th class="hide-sm">"Tags"</th><th class="hide-sm">"Agent"</th><th class="shrink"></th>
                                 </tr></thead>
                                 <tbody>
                                     {list.into_iter().map(|m| view! { <Row m=m selected=selected on_tag=toggle_tag/> }).collect_view()}
@@ -290,7 +311,8 @@ pub fn Machines() -> impl IntoView {
                 <div class="bulk-bar">
                     <span class="small"><b>{move || selected.with(|s| s.len())}</b>" selected"</span>
                     <span class="sep" style="width:1px;height:20px;background:hsl(var(--border))"></span>
-                    <input class="input sm" placeholder="Tag name" bind:value=bulk_tag list="tag-list"
+                    <label class="label small" for="bulk-tag">"Tag"</label>
+                    <input id="bulk-tag" class="input sm" placeholder="e.g. paris" bind:value=bulk_tag list="tag-list"
                         on:keydown=move |ev| if ev.key() == "Enter" { bulk(true) }/>
                     <datalist id="tag-list">
                         {move || fleet.tags.get().into_iter().map(|t| view! { <option value=t.tag/> }).collect_view()}
@@ -311,7 +333,7 @@ pub fn kyber_badge(m: &Machine) -> (&'static str, String) {
         Some(k) if !k.running => ("warning", "Stopped".into()),
         Some(k) if k.managed.is_some() => ("success", "Ready".into()),
         Some(k) if k.setup_error.is_some() => ("danger", "Setup failed".into()),
-        Some(_) => ("info", "Configuring".into()),
+        Some(_) => ("outline", "Configuring".into()),
     }
 }
 
@@ -374,11 +396,11 @@ fn Row(
             </td>
             <td class="hide-sm">{desktop}<div class="cell-sub">{users}</div></td>
             <td class="hide-sm"><span class=format!("badge {kyber_class}")>{kyber_text}</span></td>
-            <td>
+            <td class="hide-sm">
                 <div class="row wrap" style="gap:4px">
                     {m.tags.iter().map(|t| {
                         let t2 = t.clone();
-                        view! { <button class="badge secondary" on:click=move |_| on_tag(t2.clone())>{t.clone()}</button> }
+                        view! { <button class="badge secondary" title="Show only machines with this tag" on:click=move |_| on_tag(t2.clone())>{t.clone()}</button> }
                     }).collect_view()}
                 </div>
             </td>
@@ -386,11 +408,13 @@ fn Row(
             <td class="shrink">
                 <div class="row" style="gap:4px">
                     <button class="btn outline xs" disabled=move || !online || busy.get()
+                        title=if !online { "Offline" } else if ready { "Open the remote desktop" } else { "No desktop to stream: open a shell" }
                         on:click=move |_| open(if ready { ConnectMode::Auto } else { ConnectMode::Shell })>
                         <Icon name=if ready { "monitor" } else { "terminal" } class="sm"/>
                         {if ready { "Connect" } else { "Shell" }}
                     </button>
-                    <button class="btn ghost xs icon-only" aria-label="More actions" on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
+                    <button class="btn ghost xs icon-only" aria-label=format!("More actions for {host}") aria-haspopup="true"
+                        aria-expanded=ui::expanded(menu) on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
                         <Icon name="ellipsis"/>
                     </button>
                 </div>
@@ -398,7 +422,7 @@ fn Row(
                     <div class="menu-label">{host.clone()}</div>
                     <button class="menu-item" disabled=!ready on:click=move |_| open(ConnectMode::Desktop)><Icon name="monitor"/>"Remote desktop"</button>
                     <button class="menu-item" disabled=!online on:click=move |_| open(ConnectMode::Shell)><Icon name="terminal"/>"Shell"</button>
-                    <A href=format!("/machines/{id}/files") attr:class="menu-item"><Icon name="folder"/>"Files"</A>
+                    <button class="menu-item" disabled=!online on:click=move |_| nav.go(&format!("/machines/{id}/files"))><Icon name="folder"/>"Files"</button>
                     <div class="menu-sep"></div>
                     <A href=format!("/machines/{id}") attr:class="menu-item"><Icon name="external-link"/>"Details"</A>
                     <button class="menu-item" on:click=move |_| {

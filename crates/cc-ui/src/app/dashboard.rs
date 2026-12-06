@@ -1,4 +1,5 @@
-//! Dashboard: fleet health at a glance.
+//! Dashboard. Its job: show which machines need the operator, first. The
+//! fleet summary and recent activity support that decision; they come second.
 
 use std::collections::BTreeMap;
 
@@ -21,12 +22,15 @@ fn attention(m: &Machine, newest_agent: &str) -> Option<(&'static str, String)> 
         return Some(("danger", format!("Kyber setup failed: {e}")));
     }
     if kyber.is_some_and(|k| !k.running) {
-        return Some(("warning", "Kyber installed but not running".into()));
+        return Some(("warning", "Kyber is installed but not running".into()));
     }
     if version_lt(&m.info.agent_version, newest_agent) {
         return Some((
             "warning",
-            format!("Agent {} (newest {newest_agent})", m.info.agent_version),
+            format!(
+                "Agent v{} is older than v{newest_agent}",
+                m.info.agent_version
+            ),
         ));
     }
     None
@@ -42,7 +46,7 @@ fn version_lt(a: &str, b: &str) -> bool {
     version_key(a) < version_key(b)
 }
 
-fn counts<'a>(items: impl Iterator<Item = String> + 'a) -> Vec<(String, usize)> {
+fn counts(items: impl Iterator<Item = String>) -> Vec<(String, usize)> {
     let mut map = BTreeMap::<String, usize>::new();
     for i in items {
         *map.entry(i).or_default() += 1;
@@ -52,55 +56,27 @@ fn counts<'a>(items: impl Iterator<Item = String> + 'a) -> Vec<(String, usize)> 
     v
 }
 
+/// Horizontal bars, titled with the question they answer.
 #[component]
-fn Stat(
-    title: &'static str,
-    icon: &'static str,
-    value: String,
-    children: Children,
-) -> impl IntoView {
+fn BarList(question: &'static str, rows: Vec<(String, usize)>, total: usize) -> impl IntoView {
     view! {
-        <div class="card stat">
-            <div class="card-header"><h3>{title}</h3><Icon name=icon/></div>
-            <div class="card-content">
-                <div class="value">{value}</div>
-                <div class="small muted">{children()}</div>
+        <div class="grid" style="gap:10px">
+            <h3>{question}</h3>
+            <div class="bar-list">
+                {rows.into_iter().map(|(label, n)| {
+                    let pct = if total == 0 { 0.0 } else { 100.0 * n as f64 / total as f64 };
+                    view! {
+                        <div class="bar-row">
+                            <span class="ellipsis">{label}</span>
+                            <div class="progress neutral" role="img" aria-label=format!("{n} of {total}")>
+                                <div style:width=format!("{pct:.1}%")></div>
+                            </div>
+                            <span class="num">{n}</span>
+                        </div>
+                    }
+                }).collect_view()}
             </div>
         </div>
-    }
-}
-
-#[component]
-fn BarList(rows: Vec<(String, usize)>, total: usize) -> impl IntoView {
-    if rows.is_empty() {
-        return view! { <p class="muted small">"No data."</p> }.into_any();
-    }
-    view! {
-        <div class="bar-list">
-            {rows.into_iter().map(|(label, n)| {
-                let pct = if total == 0 { 0.0 } else { 100.0 * n as f64 / total as f64 };
-                view! {
-                    <div class="bar-row">
-                        <span class="ellipsis">{label}</span>
-                        <div class="progress"><div style:width=format!("{pct:.1}%")></div></div>
-                        <span class="num">{n}</span>
-                    </div>
-                }
-            }).collect_view()}
-        </div>
-    }
-    .into_any()
-}
-
-#[component]
-fn Ring(pct: f64) -> impl IntoView {
-    const C: f64 = 2.0 * std::f64::consts::PI * 40.0;
-    view! {
-        <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
-            <circle class="track" cx="50" cy="50" r="40"/>
-            <circle class="val" cx="50" cy="50" r="40" stroke-dasharray=format!("{:.2} {C:.2}", C * pct.clamp(0.0, 100.0) / 100.0)/>
-            <text x="50" y="57" text-anchor="middle">{format!("{pct:.0}%")}</text>
-        </svg>
     }
 }
 
@@ -113,17 +89,14 @@ pub fn Dashboard() -> impl IntoView {
             <div class="page-head">
                 <div>
                     <h1>"Dashboard"</h1>
-                    <p class="desc">"Your fleet at a glance. Refreshes every 5 seconds."</p>
+                    <p class="desc">"Machines that need you come first. Updates every 5 seconds."</p>
                 </div>
-                <span class="spacer"></span>
-                <A href="/machines" attr:class="btn sm"><Icon name="server"/>"Open machines"</A>
             </div>
+            {move || fleet.error.get().map(|e| view! {
+                <ui::ErrorAlert message=format!("Could not load the machine list: {e}") next="Retrying every 5 seconds."/>
+            })}
             {move || match fleet.machines.get() {
-                None => view! {
-                    <div class="grid stats">
-                        {(0..4).map(|_| view! { <div class="skeleton" style="height:118px"></div> }).collect_view()}
-                    </div>
-                }.into_any(),
+                None => view! { <ui::Loading what="the machine list" height=240/> }.into_any(),
                 Some(list) => view! { <Overview list=list audit=audit/> }.into_any(),
             }}
         </div>
@@ -131,11 +104,18 @@ pub fn Dashboard() -> impl IntoView {
 }
 
 #[component]
-fn Overview(
-    list: Vec<Machine>,
-    audit: RwSignal<Option<Vec<cc_proto::AuditEntry>>>,
-) -> impl IntoView {
-    let fleet = ui::fleet();
+fn Overview(list: Vec<Machine>, audit: activity::Audit) -> impl IntoView {
+    if list.is_empty() {
+        return view! {
+            <div class="card">
+                <ui::EmptyState icon="server" title="No machine enrolled yet".into()>
+                    "Create a token with "<code>"cc-server token create"</code>", then run "
+                    <code>"cc-agent install"</code>" on each machine. It appears here within seconds."
+                </ui::EmptyState>
+            </div>
+        }
+        .into_any();
+    }
     let total = list.len();
     let online = list.iter().filter(|m| m.online).count();
     let ready = list.iter().filter(|m| util::desktop_ready(m)).count();
@@ -150,11 +130,6 @@ fn Overview(
         .collect();
     issues.sort_by_key(|(_, k, _)| if *k == "danger" { 0 } else { 1 });
     let issue_count = issues.len();
-    let online_pct = if total == 0 {
-        0.0
-    } else {
-        100.0 * online as f64 / total as f64
-    };
     let os_rows = counts(list.iter().map(|m| util::os_name(m.info.os).to_string()));
     let agent_rows = counts(list.iter().map(|m| format!("v{}", m.info.agent_version)));
     let desktop_rows = counts(list.iter().map(|m| {
@@ -162,106 +137,76 @@ fn Overview(
             return "Offline".to_string();
         }
         match m.status.as_ref().map(|s| &s.desktop) {
-            Some(DesktopState::Active { .. }) => "Someone logged in",
-            Some(DesktopState::LoginScreen { .. }) => "Login screen",
+            Some(DesktopState::Active { .. }) => "Someone is logged in",
+            Some(DesktopState::LoginScreen { .. }) => "At the login screen",
             Some(DesktopState::Headless) => "No display",
-            None => "Unknown",
+            None => "Not reported",
         }
         .to_string()
     }));
-    let kyber_count = list
-        .iter()
-        .filter(|m| m.status.as_ref().is_some_and(|s| s.kyber.is_some()))
-        .count();
-    let tag_count = fleet.tags.with_untracked(|t| t.len());
-
-    if total == 0 {
-        return view! {
-            <div class="card">
-                <ui::EmptyState icon="server" title="No machine enrolled yet".into()>
-                    "Create a token with "<code>"cc-server token create"</code>", then run "
-                    <code>"cc-agent install"</code>" on each machine."
-                </ui::EmptyState>
-            </div>
-        }
-        .into_any();
-    }
 
     view! {
-        <div class="grid stats">
-            <Stat title="Machines" icon="server" value=total.to_string()>
-                {format!("{tag_count} tags, {kyber_count} with Kyber")}
-            </Stat>
-            <Stat title="Online" icon="activity" value=format!("{online}")>
-                {format!("{online_pct:.0}% of the fleet, {} offline", total - online)}
-            </Stat>
-            <Stat title="Desktop ready" icon="monitor" value=ready.to_string()>
-                "Can stream a desktop now"
-            </Stat>
-            <Stat title="Needs attention" icon="triangle-alert" value=issue_count.to_string()>
-                {if issue_count == 0 { "Everything looks fine".to_string() } else { "Offline, Kyber or agent issues".to_string() }}
-            </Stat>
-        </div>
         <div class="grid main-side">
-            <div class="card">
-                <div class="card-header">
-                    <div><h2>"Fleet"</h2><p class="desc">"Systems, agent versions and desktop sessions"</p></div>
-                </div>
-                <div class="card-content">
-                    <div class="grid" style="grid-template-columns:auto 1fr;gap:28px;align-items:center">
-                        <div style="display:grid;justify-items:center;gap:4px">
-                            <Ring pct=online_pct/>
-                            <span class="small muted">"online"</span>
-                        </div>
-                        <BarList rows=os_rows total=total/>
-                    </div>
-                    <div class="grid two" style="margin-top:24px">
-                        <div class="grid" style="gap:12px">
-                            <h3>"Agent versions"</h3>
-                            <BarList rows=agent_rows total=total/>
-                        </div>
-                        <div class="grid" style="gap:12px">
-                            <h3>"Desktop"</h3>
-                            <BarList rows=desktop_rows total=total/>
+            <div class="grid" style="align-content:start">
+                <section class="card attention" aria-labelledby="attention-title">
+                    <div class="card-header">
+                        <div>
+                            <h2 id="attention-title">"Needs attention"</h2>
+                            <p class="desc">{match issue_count {
+                                0 => "Nothing to do.".to_string(),
+                                1 => "1 machine".to_string(),
+                                n => format!("{n} machines, worst first"),
+                            }}</p>
                         </div>
                     </div>
-                </div>
-            </div>
-            <div class="card">
-                <div class="card-header">
-                    <div><h2>"Needs attention"</h2><p class="desc">{format!("{issue_count} machine(s)")}</p></div>
-                </div>
-                <div class="card-content">
-                    {if issues.is_empty() {
-                        view! { <ui::EmptyState icon="circle-check" title="All clear".into()>"Every machine is online and up to date."</ui::EmptyState> }.into_any()
-                    } else {
-                        view! {
-                            <div class="list">
-                                {issues.into_iter().take(8).map(|(m, kind, reason)| view! {
-                                    <div class="list-item">
-                                        <span class="dot" class:on=m.online></span>
-                                        <div class="ellipsis" style="flex:1">
-                                            <A href=format!("/machines/{}", m.id) attr:class="cell-main">{m.info.hostname.clone()}</A>
-                                            <div class="cell-sub ellipsis">{reason}</div>
+                    <div class="card-content">
+                        {if issues.is_empty() {
+                            view! {
+                                <p class="row muted"><Icon name="circle-check"/>
+                                    "Every machine is online, runs the newest agent, and has a healthy Kyber if it has one."</p>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <div class="list">
+                                    {issues.into_iter().take(10).map(|(m, kind, reason)| view! {
+                                        <div class="list-item">
+                                            <span class="dot" class:on=m.online></span>
+                                            <div class="ellipsis" style="flex:1">
+                                                <A href=format!("/machines/{}", m.id) attr:class="cell-main">{m.info.hostname.clone()}</A>
+                                                <div class="cell-sub ellipsis">{reason}</div>
+                                            </div>
+                                            <span class=format!("badge {kind}")>{if kind == "danger" { "Problem" } else { "Check" }}</span>
                                         </div>
-                                        <span class=format!("badge {kind}")>{if kind == "danger" { "Issue" } else { "Warning" }}</span>
-                                    </div>
-                                }).collect_view()}
-                            </div>
-                        }.into_any()
-                    }}
+                                    }).collect_view()}
+                                </div>
+                            }.into_any()
+                        }}
+                    </div>
+                </section>
+                <section class="card" aria-labelledby="recent-title">
+                    <div class="card-header">
+                        <div><h2 id="recent-title">"Recent activity"</h2><p class="desc">"The last 8 audit events"</p></div>
+                        <span class="spacer"></span>
+                        <A href="/activity" attr:class="btn outline sm">"Full log"</A>
+                    </div>
+                    <div class="card-content">
+                        <activity::ActivityFeed audit=audit/>
+                    </div>
+                </section>
+            </div>
+            <section class="card" aria-labelledby="fleet-title" style="align-self:start">
+                <div class="card-header"><h2 id="fleet-title">"Fleet"</h2></div>
+                <div class="card-content grid" style="gap:24px">
+                    <div class="summary">
+                        <div><div class="num">{total}</div><div class="small muted">"enrolled"</div></div>
+                        <div><div class="num">{online}</div><div class="small muted">"online"</div></div>
+                        <div><div class="num">{ready}</div><div class="small muted">"desktop ready"</div></div>
+                    </div>
+                    <BarList question="Which systems?" rows=os_rows total=total/>
+                    <BarList question="Which agent versions?" rows=agent_rows total=total/>
+                    <BarList question="Is anyone at the screen?" rows=desktop_rows total=total/>
                 </div>
-            </div>
-        </div>
-        <div class="card">
-            <div class="card-header">
-                <div><h2>"Recent activity"</h2><p class="desc">"Sessions and changes across the fleet"</p></div>
-                <span class="spacer"></span>
-                <A href="/activity" attr:class="btn outline sm">"View all"</A>
-            </div>
-            <div class="card-content">
-                <activity::ActivityFeed entries=audit/>
-            </div>
+            </section>
         </div>
     }
     .into_any()

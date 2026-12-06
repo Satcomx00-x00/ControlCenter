@@ -8,28 +8,30 @@ use leptos_router::components::A;
 
 use super::{api, icons::Icon, ui, util};
 
-/// Icon, sentence and badge style for an audit action.
+/// Icon, sentence and badge style for an audit action. Colour only for
+/// changes that matter later: red for deletions and failures, amber for
+/// writes and account changes, green for new or updated agents.
 pub fn describe(action: &str) -> (&'static str, &'static str, &'static str) {
     match action {
         "login" => ("user", "Signed in", "secondary"),
         "login.failed" => ("shield", "Failed sign-in", "danger"),
         "logout" => ("log-out", "Signed out", "secondary"),
-        "shell.open" => ("terminal", "Opened a shell", "info"),
+        "shell.open" => ("terminal", "Opened a shell", "outline"),
         "shell.close" => ("terminal", "Closed a shell", "secondary"),
-        "files.open" => ("folder-open", "Opened files", "info"),
+        "files.open" => ("folder-open", "Opened files", "outline"),
         "files.close" => ("folder", "Closed files", "secondary"),
         "files.read" => ("download", "Downloaded a file", "secondary"),
         "files.write" => ("upload", "Uploaded a file", "warning"),
         "files.mkdir" => ("folder-plus", "Created a folder", "secondary"),
         "files.rename" => ("pencil", "Renamed a file", "warning"),
         "files.remove" => ("trash-2", "Deleted a file", "danger"),
-        "desktop.open" => ("monitor", "Opened a desktop", "info"),
+        "desktop.open" => ("monitor", "Opened a desktop", "outline"),
         "tags.set" | "tags.bulk" => ("tag", "Changed tags", "secondary"),
         "agent.enroll" => ("plus", "Enrolled a machine", "success"),
         "agent.update" => ("refresh-cw", "Updated an agent", "success"),
         "agent.update.failed" => ("triangle-alert", "Agent update failed", "danger"),
         "agent.pin" | "agent.unpin" => ("shield", "Changed an agent pin", "secondary"),
-        "kyber.install" => ("package", "Installed Kyber", "info"),
+        "kyber.install" => ("package", "Installed Kyber", "outline"),
         "kyber.cert" | "kyber.pin" => ("shield", "Configured Kyber", "secondary"),
         "operator.upsert" => ("user", "Changed an operator", "warning"),
         "token.create" => ("plus", "Created an enrollment token", "warning"),
@@ -40,7 +42,7 @@ pub fn describe(action: &str) -> (&'static str, &'static str, &'static str) {
 fn target_cell(target: Option<String>) -> AnyView {
     let fleet = ui::fleet();
     match target {
-        None => view! { <span class="muted">"—"</span> }.into_any(),
+        None => view! { <span class="muted">"No machine"</span> }.into_any(),
         Some(t) => match fleet.hostname(&t) {
             Some(h) => {
                 view! { <A href=format!("/machines/{t}") attr:class="cell-main">{h}</A> }.into_any()
@@ -52,12 +54,16 @@ fn target_cell(target: Option<String>) -> AnyView {
 
 /// Compact list, for cards.
 #[component]
-pub fn ActivityFeed(#[prop(into)] entries: Signal<Option<Vec<AuditEntry>>>) -> impl IntoView {
+pub fn ActivityFeed(audit: Audit) -> impl IntoView {
+    let entries = audit.entries;
     view! {
+        {move || audit.error.get().map(|e| view! {
+            <ui::ErrorAlert message=format!("Could not load activity: {e}") next="Retrying every 15 seconds."/>
+        })}
         {move || match entries.get() {
-            None => view! { <div class="skeleton" style="height:180px"></div> }.into_any(),
+            None => view! { <ui::Loading what="recent activity" height=120/> }.into_any(),
             Some(list) if list.is_empty() => view! {
-                <ui::EmptyState icon="activity" title="No activity yet".into()>"Sessions and changes show up here."</ui::EmptyState>
+                <p class="muted">"Nothing recorded yet. Sign-ins, shells, file changes and tag edits are listed here as they happen."</p>
             }.into_any(),
             Some(list) => view! {
                 <div class="list">
@@ -80,14 +86,30 @@ pub fn ActivityFeed(#[prop(into)] entries: Signal<Option<Vec<AuditEntry>>>) -> i
     }
 }
 
+/// The audit query a card polls, and why the last poll failed.
+#[derive(Clone, Copy)]
+pub struct Audit {
+    pub entries: RwSignal<Option<Vec<AuditEntry>>>,
+    pub error: RwSignal<Option<String>>,
+}
+
 /// Polls `/api/audit` with the given query string every 15 s.
-pub fn use_audit(query: String) -> RwSignal<Option<Vec<AuditEntry>>> {
-    let entries = RwSignal::new(None);
+pub fn use_audit(query: String) -> Audit {
+    let audit = Audit {
+        entries: RwSignal::new(None),
+        error: RwSignal::new(None),
+    };
     let load = move || {
         let q = query.clone();
         leptos::task::spawn_local(async move {
-            if let Ok(l) = api::get::<Vec<AuditEntry>>(&format!("/api/audit?{q}")).await {
-                let _ = entries.try_set(Some(l));
+            match api::get::<Vec<AuditEntry>>(&format!("/api/audit?{q}")).await {
+                Ok(l) => {
+                    let _ = audit.entries.try_set(Some(l));
+                    let _ = audit.error.try_set(None);
+                }
+                Err(e) => {
+                    let _ = audit.error.try_set(Some(e.message));
+                }
             }
         });
     };
@@ -95,7 +117,7 @@ pub fn use_audit(query: String) -> RwSignal<Option<Vec<AuditEntry>>> {
     if let Ok(h) = set_interval_with_handle(load, Duration::from_secs(15)) {
         on_cleanup(move || h.clear());
     }
-    entries
+    audit
 }
 
 #[component]
@@ -139,6 +161,7 @@ pub fn ActivityPage() -> impl IntoView {
     let search = RwSignal::new(String::new());
     let entries = RwSignal::new(None::<Vec<AuditEntry>>);
     let more = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
     let generation = StoredValue::new(0u32);
     const PAGE: usize = 50;
 
@@ -163,12 +186,15 @@ pub fn ActivityPage() -> impl IntoView {
             match r {
                 Ok(l) => {
                     let _ = more.try_set(l.len() == PAGE);
+                    let _ = error.try_set(None);
                     entries.update(|e| match (append, e.as_mut()) {
                         (true, Some(e)) => e.extend(l),
                         _ => *e = Some(l),
                     });
                 }
-                Err(e) => ui::toast_err(e.message),
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                }
             }
         });
     };
@@ -197,16 +223,28 @@ pub fn ActivityPage() -> impl IntoView {
                 <span class="spacer"></span>
                 <button class="btn outline sm" on:click=move |_| load(false)><Icon name="refresh-cw"/>"Refresh"</button>
             </div>
-            <div class="row">
-                <div class="input-icon" style="max-width:360px;flex:1">
+            <div class="field" style="max-width:420px">
+                <label class="label" for="activity-filter">"Filter"</label>
+                <div class="input-icon">
                     <Icon name="search"/>
-                    <input class="input sm" type="search" placeholder="Filter by operator, action, machine id, detail…" bind:value=search/>
+                    <input id="activity-filter" class="input sm" type="search"
+                        placeholder="Operator, action, machine id, path" bind:value=search/>
                 </div>
             </div>
+            {move || error.get().map(|e| view! {
+                <ui::ErrorAlert message=format!("Could not load the audit log: {e}") next="Use Refresh to try again."/>
+            })}
             {move || match entries.get() {
-                None => view! { <div class="skeleton" style="height:320px"></div> }.into_any(),
+                None => view! { <ui::Loading what="the audit log" height=320/> }.into_any(),
+                Some(l) if l.is_empty() && search.with(|s| s.trim().is_empty()) => view! {
+                    <div class="card"><ui::EmptyState icon="activity" title="Nothing recorded yet".into()>
+                        "Sign-ins, shells, file changes and tag edits are listed here as they happen."
+                    </ui::EmptyState></div>
+                }.into_any(),
                 Some(l) if l.is_empty() => view! {
-                    <div class="card"><ui::EmptyState icon="activity" title="Nothing found".into()>"No event matches this filter."</ui::EmptyState></div>
+                    <div class="card"><ui::EmptyState icon="search" title="No event matches this filter".into()>
+                        <button class="btn outline sm" on:click=move |_| search.set(String::new())>"Clear the filter"</button>
+                    </ui::EmptyState></div>
                 }.into_any(),
                 Some(l) => view! { <ActivityTable entries=l/> }.into_any(),
             }}

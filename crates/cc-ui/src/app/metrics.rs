@@ -67,7 +67,7 @@ fn MetricCard(
     view! {
         <div class="card gauge">
             <div class="card-header" style="justify-content:space-between;align-items:center">
-                <h3 class="row muted" style="font-weight:500"><Icon name=icon class="sm"/>{title}</h3>
+                <h2 class="row metric-title"><Icon name=icon class="sm"/>{title}</h2>
                 <span class="metric-head"><span class="value">{value}</span></span>
             </div>
             <div class="card-content" style="padding-top:12px;display:grid;gap:10px">{children()}</div>

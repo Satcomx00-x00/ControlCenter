@@ -83,12 +83,13 @@ pub fn TagsPage() -> impl IntoView {
                                             <td class="right" style="font-variant-numeric:tabular-nums">{t.machines}</td>
                                             <td>
                                                 <div class="row">
-                                                    <div class="progress thin" style="flex:1"><div style:width=format!("{pct:.1}%")></div></div>
+                                                    <div class="progress thin neutral" style="flex:1"><div style:width=format!("{pct:.1}%")></div></div>
                                                     <span class="small muted" style="width:40px;text-align:right">{format!("{pct:.0}%")}</span>
                                                 </div>
                                             </td>
                                             <td class="shrink">
-                                                <button class="btn ghost xs icon-only" aria-label="Tag actions"
+                                                <button class="btn ghost xs icon-only" aria-label=format!("Actions for tag {tag}")
+                                                    aria-haspopup="true" aria-expanded=ui::expanded(menu)
                                                     on:click=move |ev| ui::toggle_menu(menu, &ev)><Icon name="ellipsis"/></button>
                                                 <ui::Menu state=menu>
                                                     <A href=href.clone() attr:class="menu-item"><Icon name="server"/>"Show machines"</A>
@@ -107,7 +108,7 @@ pub fn TagsPage() -> impl IntoView {
                     </div>
                 }.into_any()
             }}
-            <ui::Dialog open=Signal::derive(move || removing.get().is_some()) on_close=Callback::new(move |_| removing.set(None))>
+            <ui::Dialog open=Signal::derive(move || removing.get().is_some()) on_close=Callback::new(move |_| removing.set(None)) label="Remove tag">
                 <div>
                     <h2>{move || format!("Remove \u{201c}{}\u{201d}?", removing.get().unwrap_or_default())}</h2>
                     <p class="desc">"The tag is taken off every machine that has it. The machines themselves are not changed."</p>

@@ -63,6 +63,23 @@ fn Shell(user: String) -> impl IntoView {
     );
     let mobile_open = RwSignal::new(false);
     let palette = RwSignal::new(false);
+    let toggle_ref = NodeRef::<leptos::html::Button>::new();
+    let close_drawer = move || {
+        if mobile_open.get_untracked() {
+            mobile_open.set(false);
+            if let Some(b) = toggle_ref.get_untracked() {
+                let _ = b.focus();
+            }
+        }
+    };
+    let sidebar_expanded = move || {
+        let open = if narrow() {
+            mobile_open.get()
+        } else {
+            !collapsed.get()
+        };
+        if open { "true" } else { "false" }
+    };
     let toggle_sidebar = move |_| {
         if narrow() {
             mobile_open.update(|o| *o = !*o);
@@ -91,6 +108,9 @@ fn Shell(user: String) -> impl IntoView {
             ev.prevent_default();
             palette.update(|p| *p = !*p);
         }
+        if ev.key() == "Escape" {
+            close_drawer();
+        }
     });
     on_cleanup(move || h.remove());
 
@@ -98,11 +118,12 @@ fn Shell(user: String) -> impl IntoView {
         <div class="layout" class:collapsed=collapsed class:mobile-open=mobile_open>
             <Sidebar user=user/>
             <Show when=move || mobile_open.get()>
-                <div class="backdrop mobile-only" style="z-index:50" on:click=move |_| mobile_open.set(false)></div>
+                <div class="backdrop mobile-only" style="z-index:50" on:click=move |_| close_drawer()></div>
             </Show>
             <div class="inset">
                 <header class="topbar">
-                    <button class="btn ghost sm icon-only" aria-label="Toggle sidebar" on:click=toggle_sidebar>
+                    <button class="btn ghost sm icon-only" node_ref=toggle_ref aria-label="Navigation"
+                        aria-controls="sidebar" aria-expanded=sidebar_expanded on:click=toggle_sidebar>
                         <Icon name="panel-left"/>
                     </button>
                     <span class="sep"></span>
@@ -158,36 +179,42 @@ fn Sidebar(user: String) -> impl IntoView {
     let menu = RwSignal::new(None::<Anchor>);
     let initial = user.chars().next().unwrap_or('?').to_string();
     view! {
-        <aside class="sidebar">
-            <A href="/" attr:class="brand">
+        <aside class="sidebar" id="sidebar">
+            <A href="/" attr:class="brand" attr:aria-label="Control Center, dashboard">
                 <span class="logo"><Icon name="terminal"/></span>
                 <span class="hide-collapsed">
                     <div>"Control Center"</div>
                     <div class="sub">"Remote administration"</div>
                 </span>
             </A>
-            <nav class="nav-group">
-                <div class="nav-label hide-collapsed">"Overview"</div>
-                <A href="/" exact=true attr:class="nav-item" attr:title="Dashboard">
-                    <Icon name="layout-dashboard"/><span class="hide-collapsed">"Dashboard"</span>
-                </A>
-                <A href="/machines" attr:class="nav-item" attr:title="Machines">
-                    <Icon name="server"/><span class="hide-collapsed">"Machines"</span>
-                    <span class="count hide-collapsed">{move || match (online(), count()) {
-                        (Some(o), Some(c)) => format!("{o}/{c}"),
-                        _ => String::new(),
-                    }}</span>
-                </A>
-                <A href="/tags" attr:class="nav-item" attr:title="Tags">
-                    <Icon name="tags"/><span class="hide-collapsed">"Tags"</span>
-                    <span class="count hide-collapsed">{move || fleet.tags.with(|t| if t.is_empty() { String::new() } else { t.len().to_string() })}</span>
-                </A>
-                <A href="/activity" attr:class="nav-item" attr:title="Activity">
-                    <Icon name="activity"/><span class="hide-collapsed">"Activity"</span>
-                </A>
+            <nav aria-label="Main">
+                <div class="nav-group">
+                    <div class="nav-label hide-collapsed">"Fleet"</div>
+                    <A href="/" exact=true attr:class="nav-item" attr:title="Dashboard" attr:aria-label="Dashboard">
+                        <Icon name="layout-dashboard"/><span class="hide-collapsed">"Dashboard"</span>
+                    </A>
+                    <A href="/machines" attr:class="nav-item" attr:title="Machines" attr:aria-label="Machines">
+                        <Icon name="server"/><span class="hide-collapsed">"Machines"</span>
+                        <span class="count hide-collapsed" title="online / enrolled">{move || match (online(), count()) {
+                            (Some(o), Some(c)) => format!("{o}/{c}"),
+                            _ => String::new(),
+                        }}</span>
+                    </A>
+                    <A href="/tags" attr:class="nav-item" attr:title="Tags" attr:aria-label="Tags">
+                        <Icon name="tags"/><span class="hide-collapsed">"Tags"</span>
+                        <span class="count hide-collapsed">{move || fleet.tags.with(|t| if t.is_empty() { String::new() } else { t.len().to_string() })}</span>
+                    </A>
+                </div>
+                <div class="nav-group">
+                    <div class="nav-label hide-collapsed">"Audit"</div>
+                    <A href="/activity" attr:class="nav-item" attr:title="Activity" attr:aria-label="Activity">
+                        <Icon name="activity"/><span class="hide-collapsed">"Activity"</span>
+                    </A>
+                </div>
             </nav>
             <div class="footer">
-                <button class="btn ghost user-button" on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
+                <button class="btn ghost user-button" aria-label=format!("Account: {user}") aria-haspopup="true"
+                    aria-expanded=ui::expanded(menu) on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
                     <span class="avatar">{initial}</span>
                     <span class="hide-collapsed ellipsis" style="text-align:left">
                         <div class="cell-main">{user.clone()}</div>
@@ -414,20 +441,21 @@ fn Palette(open: RwSignal<bool>) -> impl IntoView {
         }
     };
     view! {
-        <ui::Dialog open=open on_close=Callback::new(move |_| open.set(false)) class="palette" top=true>
+        <ui::Dialog open=open on_close=Callback::new(move |_| open.set(false)) class="palette" top=true label="Command palette">
             <div class="search">
                 <Icon name="search" class="muted"/>
-                <input node_ref=input_ref placeholder="Type a command or search…" aria-label="Search"
+                <label class="sr-only" for="palette-input">"Search pages, machines and actions"</label>
+                <input id="palette-input" node_ref=input_ref placeholder="Machine name, page or action"
                     prop:value=move || query.get()
                     on:input=move |ev| { query.set(event_target_value(&ev)); active.set(0); }
                     on:keydown=on_key/>
                 <span class="kbd">"Esc"</span>
             </div>
-            <div class="results" role="listbox">
+            <div class="results">
                 {move || {
                     let list = items();
                     if list.is_empty() {
-                        return view! { <div class="empty">"No results."</div> }.into_any();
+                        return view! { <div class="empty">"Nothing matches. Try a machine name, or a page such as \u{201c}activity\u{201d}."</div> }.into_any();
                     }
                     let mut last_group = "";
                     list.into_iter().enumerate().map(|(i, item)| {
@@ -436,7 +464,7 @@ fn Palette(open: RwSignal<bool>) -> impl IntoView {
                         let cmd = item.cmd.clone();
                         view! {
                             {header}
-                            <button class="menu-item" role="option" class:active=move || active.get() == i
+                            <button class="menu-item" class:active=move || active.get() == i
                                 on:mousemove=move |_| active.set(i) on:click=move |_| run(cmd.clone())>
                                 <Icon name=item.icon/>
                                 <span class="ellipsis">{item.label}</span>
@@ -478,20 +506,16 @@ fn Login() -> impl IntoView {
         });
     };
     view! {
-        <div class="login">
-            <div class="hero">
-                <div class="brand"><span class="logo-box"><Icon name="terminal"/></span>"Control Center"</div>
-                <blockquote>
-                    "Desktops, shells and files on every Windows, Linux and macOS machine you run, "
-                    "from one place. Each session uses the machine's own accounts."
-                </blockquote>
-            </div>
-            <div class="form-side">
-                <form on:submit=submit>
-                    <div class="head">
-                        <h1>"Sign in"</h1>
-                        <p class="muted">"Enter your operator account."</p>
+        <main class="login">
+            <form class="card" on:submit=submit>
+                <div class="card-header" style="display:grid;gap:12px">
+                    <div class="brand"><span class="logo"><Icon name="terminal"/></span>"Control Center"</div>
+                    <div>
+                        <h1 style="font-size:20px">"Sign in"</h1>
+                        <p class="desc">"Use your operator account. Machine accounts are asked for later, per session."</p>
                     </div>
+                </div>
+                <div class="card-content grid" style="gap:16px">
                     <div class="field">
                         <label class="label" for="login-user">"Username"</label>
                         <input id="login-user" class="input" autocomplete="username" required bind:value=username autofocus/>
@@ -501,11 +525,11 @@ fn Login() -> impl IntoView {
                         <input id="login-pass" class="input" type="password" autocomplete="current-password" required bind:value=password/>
                     </div>
                     {move || error.get().map(|e| view! {
-                        <div class="alert danger error"><Icon name="triangle-alert"/><span>{e}</span></div>
+                        <div class="alert danger error" role="alert"><Icon name="triangle-alert"/><span>{e}</span></div>
                     })}
                     <button class="btn" disabled=busy>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button>
-                </form>
-            </div>
-        </div>
+                </div>
+            </form>
+        </main>
     }
 }

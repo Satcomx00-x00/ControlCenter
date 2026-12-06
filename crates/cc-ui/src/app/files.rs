@@ -417,16 +417,17 @@ pub fn FilesPage() -> impl IntoView {
                         view! { <button class="btn ghost sm mono" on:click=move |_| open_dir(r2.clone())><Icon name="hard-drive"/>{r}</button> }
                     }).collect_view()}
                     <form class="path" on:submit=move |ev: leptos::ev::SubmitEvent| { ev.prevent_default(); open_dir(path_input.get_untracked()) }>
-                        <input class="input sm" bind:value=path_input aria-label="Path" spellcheck="false"/>
+                        <input class="input sm" bind:value=path_input aria-label="Folder path, Enter to open" spellcheck="false"/>
                     </form>
                     <button class="btn outline sm icon-only" title="Refresh" aria-label="Refresh" on:click=move |_| reload()><Icon name="refresh-cw"/></button>
                     <button class="btn outline sm" on:click=move |_| start_action("mkdir", String::new())><Icon name="folder-plus"/>"New folder"</button>
-                    <label class="btn sm"><Icon name="upload"/>"Upload"
-                        <input type="file" multiple node_ref=upload_ref on:change=upload hidden/>
-                    </label>
+                    <button class="btn sm" on:click=move |_| if let Some(i) = upload_ref.get_untracked() { i.click() }>
+                        <Icon name="upload"/>"Upload"
+                    </button>
+                    <input type="file" multiple node_ref=upload_ref on:change=upload hidden/>
                     <label class="row small"><input type="checkbox" class="checkbox" bind:checked=overwrite/>"Replace existing"</label>
                 </div>
-                <nav class="crumbs">
+                <nav class="crumbs" aria-label="Folder">
                     {move || {
                         let c = crumbs(&path.get(), sep.get());
                         let n = c.len();

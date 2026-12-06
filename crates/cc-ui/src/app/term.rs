@@ -381,8 +381,8 @@ pub fn ShellPage() -> impl IntoView {
                 </span>
                 <span class="muted small ellipsis mono">{move || title.get()}</span>
                 <span class="spacer"></span>
-                <button class="btn ghost sm" title="Smaller text" on:click=move |_| font(-1.0)>"A−"</button>
-                <button class="btn ghost sm" title="Larger text" on:click=move |_| font(1.0)>"A+"</button>
+                <button class="btn ghost sm" title="Smaller text" aria-label="Smaller text" on:click=move |_| font(-1.0)>"A−"</button>
+                <button class="btn ghost sm" title="Larger text" aria-label="Larger text" on:click=move |_| font(1.0)>"A+"</button>
                 <Show when=move || phase.get() == Phase::Open>
                     <button class="btn outline sm" on:click=move |_| sender.with_value(|s| if let Some(s) = s { s.close() })><Icon name="x"/>"Disconnect"</button>
                 </Show>

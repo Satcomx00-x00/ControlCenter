@@ -50,8 +50,9 @@ with sync_playwright() as p:
     step("wrong operator password is refused", lambda: expect(page.locator(".error")).to_be_visible(timeout=10000))
     page.locator("input[type=password]").fill("operator-pass-1")
     page.get_by_role("button", name="Sign in").click()
-    online_stat = page.locator(".stat", has_text="Online").locator(".value")
+    online_stat = page.locator(".summary > div", has_text="online").locator(".num")
     step("dashboard counts the online machine", lambda: expect(online_stat).to_have_text("1", timeout=15000))
+    step("dashboard leads with what needs attention", lambda: expect(page.locator("#attention-title")).to_be_visible(timeout=5000))
     shot("2-dashboard")
     page.locator("a.nav-item", has_text="Machines").click()
     step("machine list", lambda: expect(page.locator("table.machines a.name")).to_have_count(1, timeout=15000))
@@ -83,7 +84,7 @@ with sync_playwright() as p:
     machine_url = page.url
 
     # ----- shell -----
-    page.get_by_role("link", name="Shell").click()
+    page.locator(".machine-head").get_by_role("button", name="Shell").click()
     page.locator(".oslogin input").first.fill(os.environ.get("USERNAME") or os.environ.get("USER") or "user")
     page.locator(".oslogin input[type=password]").fill("dev-shell-accepts-anything")
     page.get_by_role("button", name="Connect").click()

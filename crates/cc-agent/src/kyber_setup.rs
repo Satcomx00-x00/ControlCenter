@@ -343,6 +343,9 @@ mod tests {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
+        if text.contains("cc-controller.pem") {
+            return; // already managed by an agent: not the shipped file any more
+        }
         let out = edit_config(
             &text,
             &setup(),

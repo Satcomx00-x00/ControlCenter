@@ -150,6 +150,56 @@ pub struct Anchor {
     bottom: f64,
 }
 
+thread_local! {
+    /// The control that opened the current menu or dialog; focus returns to
+    /// it when that closes.
+    static RETURN_FOCUS: std::cell::RefCell<Option<web_sys::HtmlElement>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_focus() {
+    let active = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    RETURN_FOCUS.with(|r| *r.borrow_mut() = active);
+}
+
+fn restore_focus() {
+    if let Some(el) = RETURN_FOCUS.with(|r| r.borrow_mut().take()) {
+        let _ = el.focus();
+    }
+}
+
+/// Focuses the first enabled control inside the element matching `selector`.
+fn focus_first(selector: &'static str) {
+    request_animation_frame(move || {
+        let el = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| {
+                d.query_selector(&format!(
+                    "{selector} input:not([disabled]), {selector} button:not([disabled]), {selector} a[href]"
+                ))
+                .ok()
+                .flatten()
+            })
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(el) = el {
+            let _ = el.focus();
+        }
+    });
+}
+
+/// `aria-expanded` for a menu trigger.
+pub fn expanded(state: RwSignal<Option<Anchor>>) -> impl Fn() -> &'static str + Copy {
+    move || {
+        if state.get().is_some() {
+            "true"
+        } else {
+            "false"
+        }
+    }
+}
+
 /// Opens (or closes) the menu under the clicked element.
 pub fn toggle_menu(state: RwSignal<Option<Anchor>>, ev: &MouseEvent) {
     ev.stop_propagation();
@@ -161,6 +211,7 @@ pub fn toggle_menu(state: RwSignal<Option<Anchor>>, ev: &MouseEvent) {
         .current_target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
     if let Some(el) = el {
+        RETURN_FOCUS.with(|r| *r.borrow_mut() = el.clone().dyn_into().ok());
         let r = el.get_bounding_client_rect();
         state.set(Some(Anchor {
             left: r.left(),
@@ -180,7 +231,8 @@ fn viewport() -> (f64, f64) {
 }
 
 /// A dropdown menu, drawn fixed to the viewport so tables do not clip it.
-/// Any click closes it.
+/// Opening it focuses its first item; any click or Escape closes it, and
+/// Escape returns focus to the trigger.
 #[component]
 pub fn Menu(
     state: RwSignal<Option<Anchor>>,
@@ -211,21 +263,36 @@ pub fn Menu(
             })
             .unwrap_or_default()
     };
+    Effect::new(move |_| {
+        if state.get().is_some() {
+            focus_first(".menu");
+        }
+    });
+    let h = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && state.get_untracked().is_some() {
+            state.set(None);
+            restore_focus();
+        }
+    });
+    on_cleanup(move || h.remove());
     view! {
         <Show when=move || state.get().is_some()>
             <div class="menu-catcher" on:click=move |_| state.set(None) on:wheel=move |_| state.set(None)></div>
-            <div class="menu" role="menu" style=style on:click=move |_| state.set(None)>{children()}</div>
+            <div class="menu" style=style on:click=move |_| state.set(None)>{children()}</div>
         </Show>
     }
 }
 
-/// A modal dialog; Escape or a click outside calls `on_close`.
+/// A modal dialog; Escape or a click outside calls `on_close`. Opening it
+/// moves focus inside, closing it returns focus where it was.
 #[component]
 pub fn Dialog(
     #[prop(into)] open: Signal<bool>,
     on_close: Callback<()>,
     #[prop(optional)] class: &'static str,
     #[prop(optional)] top: bool,
+    /// Accessible name of the dialog.
+    label: &'static str,
     children: ChildrenFn,
 ) -> impl IntoView {
     let h = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -234,10 +301,22 @@ pub fn Dialog(
         }
     });
     on_cleanup(move || h.remove());
+    Effect::new(move |was_open: Option<bool>| {
+        let now = open.get();
+        match (was_open.unwrap_or(false), now) {
+            (false, true) => {
+                remember_focus();
+                focus_first(".dialog");
+            }
+            (true, false) => restore_focus(),
+            _ => {}
+        }
+        now
+    });
     view! {
         <Show when=move || open.get()>
             <div class="backdrop" class:top=top on:click=move |_| on_close.run(())>
-                <div class=format!("dialog {class}") role="dialog" aria-modal="true"
+                <div class=format!("dialog {class}") role="dialog" aria-modal="true" aria-label=label
                     on:click=|ev: MouseEvent| ev.stop_propagation()>
                     {children()}
                 </div>
@@ -253,6 +332,27 @@ pub fn EmptyState(icon: &'static str, title: String, children: Children) -> impl
             <div class="icon-box"><Icon name=icon class="lg"/></div>
             <h3>{title}</h3>
             <div class="small">{children()}</div>
+        </div>
+    }
+}
+
+/// A loading placeholder that says what is loading.
+#[component]
+pub fn Loading(what: &'static str, #[prop(default = 160)] height: u32) -> impl IntoView {
+    view! {
+        <div class="skeleton" style=format!("height:{height}px") role="status" aria-live="polite">
+            {format!("Loading {what}…")}
+        </div>
+    }
+}
+
+/// Error state: what failed and what happens next.
+#[component]
+pub fn ErrorAlert(#[prop(into)] message: String, next: &'static str) -> impl IntoView {
+    view! {
+        <div class="alert danger error" role="alert">
+            <Icon name="triangle-alert"/>
+            <div><div>{message}</div><div class="small">{next}</div></div>
         </div>
     }
 }
@@ -274,6 +374,8 @@ pub fn os_icon(os: OsKind) -> &'static str {
 pub struct Fleet {
     pub machines: RwSignal<Option<Vec<Machine>>>,
     pub tags: RwSignal<Vec<TagCount>>,
+    /// Why the last refresh failed, if it did.
+    pub error: RwSignal<Option<String>>,
     refresh: RwSignal<u32>,
 }
 
@@ -296,6 +398,7 @@ pub fn provide_fleet() {
     let fleet = Fleet {
         machines: RwSignal::new(None),
         tags: RwSignal::new(vec![]),
+        error: RwSignal::new(None),
         refresh: RwSignal::new(0),
     };
     let load = move || {
@@ -304,16 +407,22 @@ pub fn provide_fleet() {
                 api::get::<Vec<Machine>>("/api/machines"),
                 api::get::<Vec<TagCount>>("/api/tags")
             );
-            if let Ok(mut l) = list {
-                l.sort_by(|a, b| {
-                    b.online.cmp(&a.online).then_with(|| {
-                        a.info
-                            .hostname
-                            .to_lowercase()
-                            .cmp(&b.info.hostname.to_lowercase())
-                    })
-                });
-                let _ = fleet.machines.try_set(Some(l));
+            match list {
+                Ok(mut l) => {
+                    l.sort_by(|a, b| {
+                        b.online.cmp(&a.online).then_with(|| {
+                            a.info
+                                .hostname
+                                .to_lowercase()
+                                .cmp(&b.info.hostname.to_lowercase())
+                        })
+                    });
+                    let _ = fleet.machines.try_set(Some(l));
+                    let _ = fleet.error.try_set(None);
+                }
+                Err(e) => {
+                    let _ = fleet.error.try_set(Some(e.message));
+                }
             }
             if let Ok(t) = tags {
                 let _ = fleet.tags.try_set(t);

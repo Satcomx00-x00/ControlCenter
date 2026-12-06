@@ -95,6 +95,19 @@ only the pinned CA, so it never reads the system certificate store.
 - **Desktop**: Connect opens Kyber's web client in a new tab (opened during the click, so popup blockers allow it). In the Tauri desktop app, the native `kyclient` is used when installed, with the web client as fallback.
 - **Apps** (Tauri 2, desktop and Android): set up once with a server link `https://host:port#ca=<sha256>`, shown by `cc-server` (also as a QR code). The app pins that CA itself, so nothing is installed in the OS trust store. Browsers still need the CA installed.
 
+### UI design decisions
+
+Who it is for: admins who run a fleet and open the console to act on one machine. Direction from the owner: the shadcn/ui look. Energy 1 (quiet), rhythm 2 (pages differ by job), motion 1 (state changes only).
+
+- **Dashboard job**: answer "which machine needs me?". "Needs attention" comes first (offline, Kyber failed or stopped, older agent); the fleet summary and recent activity support it. No stat-card row, no ring chart.
+- **Colour has roles**: neutral zinc for structure; green, amber and red only for state (online, needs a look, failure or destructive action), each with a darker text shade that keeps 4.5:1 contrast. One accent, blue, only for live metrics (sparklines, gauges); counts such as the fleet bars stay neutral.
+- **System font stack**: an admin tool should look native and load nothing; no web font.
+- **Monospace** only for values you could type in a shell (paths, ids, versions, IP addresses). It is the one identity motif.
+- **Flat cards**: borders, no shadows. Elevation only for what floats over the page (menus, dialogs, toasts). The top bar keeps a light blur so content scrolling under it stays legible.
+- **Lucide icons**: they come with the shadcn direction; each icon names its action or object, none are decorative.
+- **Motion**: none beyond colour transitions; skeletons are static and say what is loading; `prefers-reduced-motion` turns transitions off.
+- **Accessibility**: every input has a label, menus and the drawer close on Escape and give focus back to their button, dialogs move focus inside, offline actions are real disabled buttons, every load has a loading, empty and error state.
+
 ## Roadmap
 
 1. ✅ Server, agent and protocol, with enrollment and the shell

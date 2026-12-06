@@ -6,7 +6,7 @@ use cc_proto::{
     SetTagsRequest,
 };
 use leptos::prelude::*;
-use leptos_router::{components::A, hooks::use_params_map};
+use leptos_router::hooks::use_params_map;
 use wasm_bindgen::JsValue;
 use web_sys::MouseEvent;
 
@@ -116,9 +116,11 @@ pub fn MachinePage() -> impl IntoView {
     let loaded = Memo::new(move |_| machine.with(|m| m.is_some()));
     view! {
         <div class="page">
-            {move || error.get().map(|e| view! { <div class="alert danger"><Icon name="triangle-alert"/><span>{e}</span></div> })}
+            {move || error.get().map(|e| view! {
+                <ui::ErrorAlert message=format!("Could not load this machine: {e}") next="Retrying every 5 seconds."/>
+            })}
             {move || match machine.get() {
-                None => view! { <div class="skeleton" style="height:96px"></div> }.into_any(),
+                None => view! { <ui::Loading what="the machine" height=96/> }.into_any(),
                 Some(m) => view! { <Header m=m/> }.into_any(),
             }}
             <div>
@@ -170,9 +172,17 @@ fn Header(m: Machine) -> impl IntoView {
     let busy = RwSignal::new(false);
     let menu = RwSignal::new(None::<Anchor>);
     let ready = util::desktop_ready(&m);
-    let can_install = m.online
-        && m.info.os == OsKind::Windows
-        && m.status.as_ref().is_some_and(|s| s.kyber.is_none());
+    let has_kyber = m.status.as_ref().is_some_and(|s| s.kyber.is_some());
+    let install_blocked = if !m.online {
+        Some("The machine is offline")
+    } else if m.info.os != OsKind::Windows {
+        Some("Automatic install is for Windows only")
+    } else if has_kyber {
+        Some("Kyber is already installed")
+    } else {
+        None
+    };
+    let can_install = install_blocked.is_none();
     let install = move |_| {
         leptos::task::spawn_local(async move {
             match api::send_json(
@@ -195,7 +205,7 @@ fn Header(m: Machine) -> impl IntoView {
                 <div class="row">
                     <h1 class="ellipsis">{m.info.hostname.clone()}</h1>
                     {if online {
-                        view! { <span class="badge success"><span class="dot on" style="width:6px;height:6px;box-shadow:none"></span>"Online"</span> }.into_any()
+                        view! { <span class="badge success">"Online"</span> }.into_any()
                     } else {
                         view! { <span class="badge secondary">{format!("Offline · seen {}", util::ago(m.last_seen))}</span> }.into_any()
                     }}
@@ -209,13 +219,17 @@ fn Header(m: Machine) -> impl IntoView {
                     on:click=move |_| connect(id, ConnectMode::Desktop, busy, nav)>
                     <Icon name="monitor"/>"Desktop"
                 </button>
-                <A href=format!("/machines/{id}/shell") attr:class="btn outline sm" attr:aria-disabled=(!online).to_string()><Icon name="terminal"/>"Shell"</A>
-                <A href=format!("/machines/{id}/files") attr:class="btn outline sm" attr:aria-disabled=(!online).to_string()><Icon name="folder"/>"Files"</A>
-                <button class="btn outline sm icon-only" aria-label="More actions" on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
+                <button class="btn outline sm" disabled=!online title=if online { "" } else { "The machine is offline" }
+                    on:click=move |_| nav.go(&format!("/machines/{id}/shell"))><Icon name="terminal"/>"Shell"</button>
+                <button class="btn outline sm" disabled=!online title=if online { "" } else { "The machine is offline" }
+                    on:click=move |_| nav.go(&format!("/machines/{id}/files"))><Icon name="folder"/>"Files"</button>
+                <button class="btn outline sm icon-only" aria-label="More actions" aria-haspopup="true"
+                    aria-expanded=ui::expanded(menu) on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
                     <Icon name="ellipsis"/>
                 </button>
                 <Menu state=menu>
-                    <button class="menu-item" disabled=!can_install on:click=install><Icon name="download"/>"Install Kyber"</button>
+                    <button class="menu-item" disabled=!can_install title=install_blocked.unwrap_or("Download and run the pinned Kyber installer on this machine")
+                        on:click=install><Icon name="download"/>"Install Kyber"</button>
                     <button class="menu-item" on:click=move |_| {
                         let _ = web_sys::window().map(|w| w.navigator().clipboard().write_text(&id.to_string()));
                         ui::toast("Machine id copied.");
@@ -318,7 +332,8 @@ fn TagsEditor(id: String, tags: Vec<String>) -> impl IntoView {
                             </span>
                         }
                     }).collect_view()}
-                    <input class="input sm" style="width:150px" placeholder="Add a tag…" bind:value=input list="known-tags" maxlength="64"/>
+                    <label class="sr-only" for="tag-add">"Add a tag"</label>
+                    <input id="tag-add" class="input sm" style="width:150px" placeholder="New tag" title="Type a tag, then Enter" bind:value=input list="known-tags" maxlength="64"/>
                     <datalist id="known-tags">
                         {move || fleet.tags.get().into_iter().map(|t| view! { <option value=t.tag/> }).collect_view()}
                     </datalist>
@@ -336,9 +351,11 @@ fn InventoryCard(id: String) -> impl IntoView {
     });
     let filter = RwSignal::new(String::new());
     view! {
-        <Suspense fallback=|| view! { <div class="skeleton" style="height:320px"></div> }>
+        <Suspense fallback=|| view! { <ui::Loading what="the inventory" height=320/> }>
         {move || inv.get().map(|r| match r {
-            Err(e) => view! { <div class="alert danger"><Icon name="triangle-alert"/><span>{e.message}</span></div> }.into_any(),
+            Err(e) => view! {
+                <ui::ErrorAlert message=format!("Could not load the inventory: {}", e.message) next="Open the tab again to retry."/>
+            }.into_any(),
             Ok(InventoryResponse { inventory: None }) => view! {
                 <div class="card"><ui::EmptyState icon="package" title="No inventory yet".into()>"The agent reports it shortly after connecting."</ui::EmptyState></div>
             }.into_any(),
@@ -376,7 +393,8 @@ fn InventoryCard(id: String) -> impl IntoView {
                             <span class="spacer"></span>
                             <div class="input-icon" style="width:260px">
                                 <Icon name="search"/>
-                                <input class="input sm" type="search" placeholder="Filter software" bind:value=filter/>
+                                <input class="input sm" type="search" aria-label="Filter software by name"
+                                    placeholder="Filter by name" bind:value=filter/>
                             </div>
                         </div>
                         <div class="card-content">
@@ -406,12 +424,16 @@ fn InventoryCard(id: String) -> impl IntoView {
 
 #[component]
 fn MachineActivity(id: String) -> impl IntoView {
-    let entries = activity::use_audit(format!("limit=100&target={}", api::enc(&id)));
+    let audit = activity::use_audit(format!("limit=100&target={}", api::enc(&id)));
+    let entries = audit.entries;
     view! {
+        {move || audit.error.get().map(|e| view! {
+            <ui::ErrorAlert message=format!("Could not load activity: {e}") next="Retrying every 15 seconds."/>
+        })}
         {move || match entries.get() {
-            None => view! { <div class="skeleton" style="height:240px"></div> }.into_any(),
+            None => view! { <ui::Loading what="activity" height=240/> }.into_any(),
             Some(l) if l.is_empty() => view! {
-                <div class="card"><ui::EmptyState icon="activity" title="No activity".into()>"Nobody opened a session on this machine yet."</ui::EmptyState></div>
+                <div class="card"><ui::EmptyState icon="activity" title="Nothing recorded on this machine".into()>"Shells, file changes and desktop sessions opened here are listed as they happen."</ui::EmptyState></div>
             }.into_any(),
             Some(l) => view! { <activity::ActivityTable entries=l/> }.into_any(),
         }}
