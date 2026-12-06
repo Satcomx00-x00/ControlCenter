@@ -163,6 +163,26 @@ pub async fn machines(
     Ok(Json(list))
 }
 
+#[derive(serde::Deserialize)]
+pub struct AuditQuery {
+    before: Option<i64>,
+    limit: Option<u32>,
+    q: Option<String>,
+    target: Option<String>,
+}
+
+/// `GET /api/audit?q=&target=&before=&limit=`: the audit log, newest first.
+pub async fn audit(
+    State(state): State<AppState>,
+    _op: Operator,
+    axum::extract::Query(query): axum::extract::Query<AuditQuery>,
+) -> Result<Json<Vec<cc_proto::AuditEntry>>, ApiError> {
+    let q = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let target = query.target.as_deref().filter(|t| !t.is_empty());
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    Ok(Json(state.db.audit_list(query.before, limit, q, target)?))
+}
+
 /// `GET /api/machines/{id}`.
 pub async fn machine(
     State(state): State<AppState>,

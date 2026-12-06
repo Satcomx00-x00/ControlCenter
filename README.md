@@ -37,6 +37,8 @@ cc-agent --dir ./agent-state run                                    # run in the
 | `PUT /api/machines/{id}/tags` `{"tags":[...]}` (Bearer) | replaces a machine's tags |
 | `GET /api/tags`, `POST /api/tags/{tag}` `{"add":[ids],"remove":[ids]}` (Bearer) | tags in use with counts; bulk tagging |
 | `GET /api/machines/{id}/inventory` (Bearer) | latest hardware / OS / software snapshot |
+| `GET /api/machines/{id}` (Bearer) | one machine |
+| `GET /api/audit?q=&target=&before=&limit=` (Bearer) | audit log, newest first: text filter, one machine (`target` = its id), paging by id (`before`), at most 500 per page |
 | `WS /api/machines/{id}/files` | file browser: `{"type":"auth","token","credentials"}`, then `{"type":"request","id","op":"list"\|"read"\|"write"\|...}` |
 | `WS /api/machines/{id}/metrics` | live metrics every 2 s: `{"type":"auth","token"}` |
 | `POST /api/machines/{id}/kyber/install` (Bearer) | Windows: installs the pinned Kyber installer (`cc-server kyber-fetch` first) |

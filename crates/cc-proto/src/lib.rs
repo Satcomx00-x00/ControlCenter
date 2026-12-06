@@ -832,6 +832,21 @@ mod tests {
     }
 }
 
+/// One audit record (`GET /api/audit`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub id: i64,
+    /// Unix seconds.
+    pub ts: i64,
+    /// Operator name, or `agent:<id>` / `cli` for non-operator events.
+    pub actor: String,
+    /// e.g. `shell.open`, `files.write`, `tags.set`, `agent.update`.
+    pub action: String,
+    /// Usually a machine id.
+    pub target: Option<String>,
+    pub detail: Option<String>,
+}
+
 /// `GET /api/machines/{id}/inventory`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InventoryResponse {

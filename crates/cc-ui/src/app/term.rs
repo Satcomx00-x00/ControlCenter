@@ -10,6 +10,7 @@ use web_sys::{ClipboardEvent, InputEvent, KeyboardEvent, MouseEvent, WheelEvent}
 
 use super::{
     auth,
+    icons::Icon,
     machine::{use_id, use_machine},
     term_view::{TermView, key_bytes},
     util::OsLogin,
@@ -374,13 +375,16 @@ pub fn ShellPage() -> impl IntoView {
     view! {
         <div class="shell-page">
             <div class="shell-bar">
-                <A href=move || format!("/machines/{}", id.get())>"← "{hostname}</A>
-                <span class="muted ellipsis">{move || title.get()}</span>
+                <A href=move || format!("/machines/{}", id.get()) attr:class="btn ghost sm"><Icon name="arrow-left"/>{hostname}</A>
+                <span class="badge" class:success=move || phase.get() == Phase::Open class:secondary=move || phase.get() != Phase::Open>
+                    {move || match phase.get() { Phase::Open => "Connected", Phase::Connecting => "Connecting", _ => "Not connected" }}
+                </span>
+                <span class="muted small ellipsis mono">{move || title.get()}</span>
                 <span class="spacer"></span>
-                <button class="ghost" title="Smaller text" on:click=move |_| font(-1.0)>"A−"</button>
-                <button class="ghost" title="Larger text" on:click=move |_| font(1.0)>"A+"</button>
+                <button class="btn ghost sm" title="Smaller text" on:click=move |_| font(-1.0)>"A−"</button>
+                <button class="btn ghost sm" title="Larger text" on:click=move |_| font(1.0)>"A+"</button>
                 <Show when=move || phase.get() == Phase::Open>
-                    <button on:click=move |_| sender.with_value(|s| if let Some(s) = s { s.close() })>"Disconnect"</button>
+                    <button class="btn outline sm" on:click=move |_| sender.with_value(|s| if let Some(s) = s { s.close() })><Icon name="x"/>"Disconnect"</button>
                 </Show>
             </div>
             <div class="term-box" node_ref=box_ref on:click=move |_| focus()>
@@ -401,8 +405,10 @@ pub fn ShellPage() -> impl IntoView {
                     Phase::Ended(msg) => view! {
                         <div class="overlay bottom">
                             <div class="card">
-                                <p>{msg}</p>
-                                <button class="primary" on:click=move |_| phase.set(Phase::Login)>"Reconnect"</button>
+                                <div class="card-content row">
+                                    <span class="ellipsis" style="flex:1">{msg}</span>
+                                    <button class="btn sm" on:click=move |_| phase.set(Phase::Login)><Icon name="refresh-cw"/>"Reconnect"</button>
+                                </div>
                             </div>
                         </div>
                     }.into_any(),
@@ -410,13 +416,13 @@ pub fn ShellPage() -> impl IntoView {
                 }}
             </div>
             <div class="keybar">
-                <button on:mousedown=key_button(b"\x1b")>"Esc"</button>
-                <button on:mousedown=key_button(b"\t")>"Tab"</button>
-                <button class:on=ctrl_latch on:mousedown=move |ev: MouseEvent| { ev.prevent_default(); focus(); ctrl_latch.update(|c| *c = !*c); }>"Ctrl"</button>
-                <button on:mousedown=key_button(b"\x1b[A")>"↑"</button>
-                <button on:mousedown=key_button(b"\x1b[B")>"↓"</button>
-                <button on:mousedown=key_button(b"\x1b[D")>"←"</button>
-                <button on:mousedown=key_button(b"\x1b[C")>"→"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\x1b")>"Esc"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\t")>"Tab"</button>
+                <button class="btn outline sm" class:on=ctrl_latch on:mousedown=move |ev: MouseEvent| { ev.prevent_default(); focus(); ctrl_latch.update(|c| *c = !*c); }>"Ctrl"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\x1b[A")>"↑"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\x1b[B")>"↓"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\x1b[D")>"←"</button>
+                <button class="btn outline sm" on:mousedown=key_button(b"\x1b[C")>"→"</button>
             </div>
         </div>
     }

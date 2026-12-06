@@ -442,6 +442,43 @@ impl Db {
         }
         tracing::info!(target: "audit", actor, action, target, detail);
     }
+
+    /// Newest first. `before` pages by id; `q` matches any text field;
+    /// `target` keeps the records about one machine.
+    pub fn audit_list(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        q: Option<&str>,
+        target: Option<&str>,
+    ) -> anyhow::Result<Vec<cc_proto::AuditEntry>> {
+        // `!` escapes LIKE wildcards typed by the operator.
+        let like = q.map(|q| {
+            let q = q.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+            format!("%{q}%")
+        });
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, ts, actor, action, target, detail FROM audit
+                 WHERE (?1 IS NULL OR id < ?1)
+                   AND (?2 IS NULL OR target = ?2)
+                   AND (?3 IS NULL OR actor LIKE ?3 ESCAPE '!' OR action LIKE ?3 ESCAPE '!'
+                        OR IFNULL(target, '') LIKE ?3 ESCAPE '!' OR IFNULL(detail, '') LIKE ?3 ESCAPE '!')
+                 ORDER BY id DESC LIMIT ?4",
+            )?;
+            st.query_map(params![before, target, like, limit], |r| {
+                Ok(cc_proto::AuditEntry {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    actor: r.get(2)?,
+                    action: r.get(3)?,
+                    target: r.get(4)?,
+                    detail: r.get(5)?,
+                })
+            })?
+            .collect()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -483,5 +520,40 @@ mod migration_tests {
         // Opening again is a no-op.
         Db::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_list_filters_and_pages() {
+        let path = std::env::temp_dir().join(format!("cc-audit-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Db::open(&path).unwrap();
+        db.audit("alice", "shell.open", Some("m1"), Some("os_user=root"));
+        db.audit("bob", "files.write", Some("m2"), Some("path=/tmp/50%_off"));
+        db.audit("alice", "login", None, None);
+        let all = db.audit_list(None, 10, None, None).unwrap();
+        assert_eq!(
+            all.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+            ["login", "files.write", "shell.open"]
+        );
+        assert_eq!(
+            db.audit_list(None, 10, Some("ALICE"), None).unwrap().len(),
+            2
+        );
+        assert_eq!(db.audit_list(None, 10, None, Some("m2")).unwrap().len(), 1);
+        // '%' and '_' typed by the operator are literal characters
+        assert_eq!(
+            db.audit_list(None, 10, Some("50%_off"), None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(db.audit_list(None, 10, Some("5_%"), None).unwrap().len(), 0);
+        let page2 = db.audit_list(Some(all[0].id), 1, None, None).unwrap();
+        assert_eq!(page2[0].action, "files.write");
+        std::fs::remove_file(path).ok();
     }
 }

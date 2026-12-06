@@ -1,29 +1,29 @@
-//! One machine: status, actions, tags, live metrics and inventory.
+//! One machine: header with actions, then tabs for the overview (live
+//! metrics, details, tags), the inventory and the machine's activity.
 
 use cc_proto::{
     AgentId, ConnectMode, ConnectRequest, ConnectResponse, InventoryResponse, Machine, OsKind,
-    SetTagsRequest, TagCount,
+    SetTagsRequest,
 };
 use leptos::prelude::*;
-use leptos_router::{
-    components::A,
-    hooks::{use_navigate, use_params_map},
-};
+use leptos_router::{components::A, hooks::use_params_map};
 use wasm_bindgen::JsValue;
+use web_sys::MouseEvent;
 
-use super::{api, metrics::LiveMetrics, util};
+use super::{
+    activity, api,
+    icons::Icon,
+    machines::kyber_badge,
+    metrics::LiveMetrics,
+    ui::{self, Anchor, Menu, Nav},
+    util,
+};
 
 /// Opens a remote desktop (Kyber web client in a new tab), or the shell page
 /// when the server decides the machine has no streamable desktop.
-pub fn connect(
-    id: AgentId,
-    mode: ConnectMode,
-    busy: RwSignal<bool>,
-    error: RwSignal<Option<String>>,
-    go: impl Fn(String) + 'static,
-) {
+pub fn connect(id: AgentId, mode: ConnectMode, busy: RwSignal<bool>, nav: Nav) {
     if mode == ConnectMode::Shell {
-        go(format!("/machines/{id}/shell"));
+        nav.go(&format!("/machines/{id}/shell"));
         return;
     }
     // Open the tab now, while the click still counts as a user gesture;
@@ -34,14 +34,13 @@ pub fn connect(
         .ok()
         .flatten();
     busy.set(true);
-    error.set(None);
     leptos::task::spawn_local(async move {
         let r = api::post::<_, ConnectResponse>(
             &format!("/api/machines/{id}/connect"),
             &ConnectRequest { mode },
         )
         .await;
-        busy.set(false);
+        let _ = busy.try_set(false);
         match r {
             Ok(ConnectResponse::Desktop { url, .. }) => match tab {
                 Some(t) => {
@@ -56,13 +55,13 @@ pub fn connect(
                 if let Some(t) = tab {
                     let _ = t.close();
                 }
-                go(format!("/machines/{id}/shell"));
+                nav.go(&format!("/machines/{id}/shell"));
             }
             Err(e) => {
                 if let Some(t) = tab {
                     let _ = t.close();
                 }
-                error.set(Some(e.message));
+                ui::toast_err(e.message);
             }
         }
     });
@@ -77,10 +76,12 @@ pub fn use_machine(id: Signal<String>) -> (RwSignal<Option<Machine>>, RwSignal<O
         leptos::task::spawn_local(async move {
             match api::get::<Machine>(&format!("/api/machines/{id}")).await {
                 Ok(m) => {
-                    machine.set(Some(m));
-                    error.set(None);
+                    let _ = machine.try_set(Some(m));
+                    let _ = error.try_set(None);
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                }
             }
         });
     };
@@ -99,33 +100,79 @@ pub fn use_id() -> Signal<String> {
     Signal::derive(move || params.with(|p| p.get("id").unwrap_or_default()))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Overview,
+    Inventory,
+    Activity,
+}
+
 #[component]
 pub fn MachinePage() -> impl IntoView {
     let id = use_id();
     let (machine, error) = use_machine(id);
+    let tab = RwSignal::new(Tab::Overview);
+    let online = Memo::new(move |_| machine.with(|m| m.as_ref().is_some_and(|m| m.online)));
+    let loaded = Memo::new(move |_| machine.with(|m| m.is_some()));
     view! {
-        {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-        {move || match machine.get() {
-            None => view! { <p class="empty">"Loading…"</p> }.into_any(),
-            Some(m) => view! { <Details m=m error=error/> }.into_any(),
-        }}
-        <Show when=move || machine.with(|m| m.as_ref().is_some_and(|m| m.online))>
-            <LiveMetrics id=id.get_untracked()/>
-        </Show>
-        <InventoryCard id=id.get_untracked()/>
+        <div class="page">
+            {move || error.get().map(|e| view! { <div class="alert danger"><Icon name="triangle-alert"/><span>{e}</span></div> })}
+            {move || match machine.get() {
+                None => view! { <div class="skeleton" style="height:96px"></div> }.into_any(),
+                Some(m) => view! { <Header m=m/> }.into_any(),
+            }}
+            <div>
+                <div class="tabs" role="tablist">
+                    {[(Tab::Overview, "Overview", "layout-dashboard"), (Tab::Inventory, "Inventory", "package"), (Tab::Activity, "Activity", "activity")]
+                        .into_iter().map(|(t, label, icon)| view! {
+                            <button class="tab" role="tab" class:active=move || tab.get() == t
+                                aria-selected=move || (tab.get() == t).to_string() on:click=move |_| tab.set(t)>
+                                <Icon name=icon class="sm"/>{label}
+                            </button>
+                        }).collect_view()}
+                </div>
+            </div>
+            <Show when=move || tab.get() == Tab::Overview>
+                <div class="grid main-side">
+                    <div class="grid" style="align-content:start">
+                        <Show when=move || online.get() fallback=move || view! {
+                            <div class="card">
+                                <ui::EmptyState icon="wifi-off" title="Offline".into()>
+                                    {move || machine.with(|m| m.as_ref().map(|m| format!("Last seen {}. Live metrics resume when it reconnects.", util::ago(m.last_seen))))}
+                                </ui::EmptyState>
+                            </div>
+                        }>
+                            <LiveMetrics id=id.get_untracked()/>
+                        </Show>
+                    </div>
+                    <div class="grid" style="align-content:start">
+                        {move || machine.get().map(|m| view! { <Details m=m/> })}
+                        <Show when=move || loaded.get()>
+                            <TagsEditor id=id.get_untracked() tags=machine.with_untracked(|m| m.as_ref().map(|m| m.tags.clone()).unwrap_or_default())/>
+                        </Show>
+                    </div>
+                </div>
+            </Show>
+            <Show when=move || tab.get() == Tab::Inventory>
+                <InventoryCard id=id.get_untracked()/>
+            </Show>
+            <Show when=move || tab.get() == Tab::Activity>
+                <MachineActivity id=id.get_untracked()/>
+            </Show>
+        </div>
     }
 }
 
 #[component]
-fn Details(m: Machine, error: RwSignal<Option<String>>) -> impl IntoView {
+fn Header(m: Machine) -> impl IntoView {
     let id = m.id;
-    let navigate = use_navigate();
+    let nav = ui::use_nav();
     let busy = RwSignal::new(false);
+    let menu = RwSignal::new(None::<Anchor>);
     let ready = util::desktop_ready(&m);
-    let status = m.status.clone();
-    let kyber = status.as_ref().and_then(|s| s.kyber.clone());
-    let can_install = m.online && m.info.os == OsKind::Windows && kyber.is_none();
-    let install_msg = RwSignal::new(None::<String>);
+    let can_install = m.online
+        && m.info.os == OsKind::Windows
+        && m.status.as_ref().is_some_and(|s| s.kyber.is_none());
     let install = move |_| {
         leptos::task::spawn_local(async move {
             match api::send_json(
@@ -135,68 +182,89 @@ fn Details(m: Machine, error: RwSignal<Option<String>>) -> impl IntoView {
             )
             .await
             {
-                Ok(()) => install_msg.set(Some("Installation started.".into())),
-                Err(e) => install_msg.set(Some(e.message)),
+                Ok(()) => ui::toast("Kyber installation started."),
+                Err(e) => ui::toast_err(e.message),
             }
         });
     };
-    let desktop = {
-        let navigate = navigate.clone();
-        move |_| {
-            let navigate = navigate.clone();
-            connect(id, ConnectMode::Desktop, busy, error, move |p| {
-                navigate(&p, Default::default())
-            })
-        }
-    };
+    let online = m.online;
     view! {
-        <section class="card head">
-            <div class="title">
-                <span class="dot big" class:on=m.online></span>
-                <h1>{m.info.hostname.clone()}</h1>
-                <span class="muted">{if m.online { "online".to_string() } else { format!("offline, seen {}", util::ago(m.last_seen)) }}</span>
+        <div class="machine-head">
+            <div class="os-icon"><Icon name=ui::os_icon(m.info.os) class="lg"/></div>
+            <div style="min-width:0">
+                <div class="row">
+                    <h1 class="ellipsis">{m.info.hostname.clone()}</h1>
+                    {if online {
+                        view! { <span class="badge success"><span class="dot on" style="width:6px;height:6px;box-shadow:none"></span>"Online"</span> }.into_any()
+                    } else {
+                        view! { <span class="badge secondary">{format!("Offline · seen {}", util::ago(m.last_seen))}</span> }.into_any()
+                    }}
+                </div>
+                <p class="muted small">{util::os_label(&m)}" · "{m.remote_addr.clone().unwrap_or_else(|| "no address".into())}</p>
             </div>
-            <div class="actions">
-                <button class="primary" disabled=move || !ready || busy.get() on:click=desktop
-                    title=if ready { "Open the remote desktop (Kyber)" } else { "No desktop available" }>"Desktop"</button>
-                <A href=format!("/machines/{id}/shell") attr:class="button">"Shell"</A>
-                <A href=format!("/machines/{id}/files") attr:class="button">"Files"</A>
-                <Show when=move || can_install>
-                    <button on:click=install>"Install Kyber"</button>
-                </Show>
+            <span class="spacer"></span>
+            <div class="row wrap">
+                <button class="btn sm" disabled=move || !ready || busy.get()
+                    title=if ready { "Open the remote desktop (Kyber)" } else { "No desktop available" }
+                    on:click=move |_| connect(id, ConnectMode::Desktop, busy, nav)>
+                    <Icon name="monitor"/>"Desktop"
+                </button>
+                <A href=format!("/machines/{id}/shell") attr:class="btn outline sm" attr:aria-disabled=(!online).to_string()><Icon name="terminal"/>"Shell"</A>
+                <A href=format!("/machines/{id}/files") attr:class="btn outline sm" attr:aria-disabled=(!online).to_string()><Icon name="folder"/>"Files"</A>
+                <button class="btn outline sm icon-only" aria-label="More actions" on:click=move |ev: MouseEvent| ui::toggle_menu(menu, &ev)>
+                    <Icon name="ellipsis"/>
+                </button>
+                <Menu state=menu>
+                    <button class="menu-item" disabled=!can_install on:click=install><Icon name="download"/>"Install Kyber"</button>
+                    <button class="menu-item" on:click=move |_| {
+                        let _ = web_sys::window().map(|w| w.navigator().clipboard().write_text(&id.to_string()));
+                        ui::toast("Machine id copied.");
+                    }><Icon name="copy"/>"Copy machine id"</button>
+                </Menu>
             </div>
-            {move || install_msg.get().map(|e| view! { <p class="muted">{e}</p> })}
-            <dl class="facts">
-                <dt>"System"</dt><dd>{util::os_label(&m)}" ("{m.info.arch.clone()}")"</dd>
-                <dt>"Agent"</dt><dd>{m.info.agent_version.clone()}<span class="muted">" "{m.info.target.clone()}</span></dd>
-                <dt>"Address"</dt><dd>{m.remote_addr.clone().unwrap_or_else(|| "-".into())}</dd>
-                <dt>"Desktop"</dt><dd>{util::desktop_label(&m)}</dd>
-                <dt>"Users"</dt><dd>{status.as_ref().map(|s| s.logged_in_users.join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "nobody".into())}</dd>
-                <dt>"Kyber"</dt><dd>{util::kyber_label(&m)}
-                    {kyber.as_ref().map(|k| view! {
-                        <span class="muted">" port "{k.port}{k.public_host.clone().map(|h| format!(", host {h}"))}
-                        {k.managed.as_ref().map(|g| format!(", certificate until {}", util::date(g.cert_expires)))}</span>
-                    })}
-                    {status.as_ref().and_then(|s| s.kyber_install.clone()).map(|p| view! { <div class="muted">{p}</div> })}
-                </dd>
-            </dl>
-        </section>
-        <TagsEditor id=id tags=m.tags.clone()/>
+        </div>
     }
 }
 
 #[component]
-fn TagsEditor(id: AgentId, tags: Vec<String>) -> impl IntoView {
+fn Details(m: Machine) -> impl IntoView {
+    let status = m.status.clone();
+    let kyber = status.as_ref().and_then(|s| s.kyber.clone());
+    let (kyber_class, kyber_text) = kyber_badge(&m);
+    view! {
+        <div class="card">
+            <div class="card-header"><h2>"Details"</h2></div>
+            <div class="card-content">
+                <dl class="kv">
+                    <dt>"System"</dt><dd>{util::os_label(&m)}<div class="cell-sub">{m.info.arch.clone()}</div></dd>
+                    <dt>"Agent"</dt><dd><span class="mono">{format!("v{}", m.info.agent_version)}</span><div class="cell-sub">{m.info.target.clone()}</div></dd>
+                    <dt>"Address"</dt><dd class="mono">{m.remote_addr.clone().unwrap_or_else(|| "-".into())}</dd>
+                    <dt>"Desktop"</dt><dd>{util::desktop_label(&m)}</dd>
+                    <dt>"Users"</dt><dd>{status.as_ref().map(|s| s.logged_in_users.join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "nobody".into())}</dd>
+                    <dt>"Kyber"</dt><dd>
+                        <span class=format!("badge {kyber_class}") title=util::kyber_label(&m)>{kyber_text}</span>
+                        {kyber.as_ref().map(|k| view! {
+                            <div class="cell-sub">"port "{k.port}{k.public_host.clone().map(|h| format!(", host {h}"))}
+                            {k.managed.as_ref().map(|g| format!(", certificate until {}", util::date(g.cert_expires)))}</div>
+                        })}
+                        {kyber.as_ref().and_then(|k| k.setup_error.clone()).map(|e| view! { <div class="cell-sub" style="color:hsl(var(--destructive))">{e}</div> })}
+                        {status.as_ref().and_then(|s| s.kyber_install.clone()).map(|p| view! { <div class="cell-sub">{p}</div> })}
+                    </dd>
+                    <dt>"Last seen"</dt><dd>{if m.online { "now".to_string() } else { util::date(m.last_seen) }}</dd>
+                    <dt>"Id"</dt><dd class="mono small muted">{m.id.to_string()}</dd>
+                </dl>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn TagsEditor(id: String, tags: Vec<String>) -> impl IntoView {
+    let fleet = ui::fleet();
     let current = RwSignal::new(tags);
     let input = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
-    let known = RwSignal::new(Vec::<TagCount>::new());
-    leptos::task::spawn_local(async move {
-        if let Ok(t) = api::get::<Vec<TagCount>>("/api/tags").await {
-            known.set(t);
-        }
-    });
     let save = move |tags: Vec<String>| {
+        let id = id.clone();
         leptos::task::spawn_local(async move {
             match api::send_json(
                 "PUT",
@@ -206,13 +274,14 @@ fn TagsEditor(id: AgentId, tags: Vec<String>) -> impl IntoView {
             .await
             {
                 Ok(()) => {
-                    current.set(cc_proto::normalize_tags(&tags).unwrap_or(tags));
-                    error.set(None);
+                    let _ = current.try_set(cc_proto::normalize_tags(&tags).unwrap_or(tags));
+                    fleet.reload();
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => ui::toast_err(e.message),
             }
         });
     };
+    let save2 = save.clone();
     let add = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let new: Vec<String> = input
@@ -227,28 +296,35 @@ fn TagsEditor(id: AgentId, tags: Vec<String>) -> impl IntoView {
         let mut tags = current.get_untracked();
         tags.extend(new);
         input.set(String::new());
-        save(tags);
+        save2(tags);
     };
+    let save = StoredValue::new(save);
     view! {
-        <section class="card">
-            <h2>"Tags"</h2>
-            <form class="tags-edit" on:submit=add>
-                {move || current.get().into_iter().map(|t| {
-                    let t2 = t.clone();
-                    view! {
-                        <span class="tag">{t.clone()}
-                            <button type="button" class="x" aria-label=format!("Remove {t}")
-                                on:click=move |_| save(current.get_untracked().into_iter().filter(|x| *x != t2).collect())>"×"</button>
-                        </span>
-                    }
-                }).collect_view()}
-                <input placeholder="add tag" bind:value=input list="known-tags" maxlength="64"/>
-                <datalist id="known-tags">
-                    {move || known.get().into_iter().map(|t| view! { <option value=t.tag/> }).collect_view()}
-                </datalist>
-            </form>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-        </section>
+        <div class="card">
+            <div class="card-header">
+                <div><h2>"Tags"</h2><p class="desc">"Group and filter machines."</p></div>
+            </div>
+            <div class="card-content">
+                <form class="tags-edit row wrap" style="gap:6px" on:submit=add>
+                    {move || current.get().into_iter().map(|t| {
+                        let t2 = t.clone();
+                        view! {
+                            <span class="badge secondary tag">{t.clone()}
+                                <button type="button" class="x" aria-label=format!("Remove {t}")
+                                    on:click=move |_| {
+                                        let rest: Vec<String> = current.get_untracked().into_iter().filter(|x| *x != t2).collect();
+                                        save.with_value(|f| f(rest));
+                                    }><Icon name="x" class="sm"/></button>
+                            </span>
+                        }
+                    }).collect_view()}
+                    <input class="input sm" style="width:150px" placeholder="Add a tag…" bind:value=input list="known-tags" maxlength="64"/>
+                    <datalist id="known-tags">
+                        {move || fleet.tags.get().into_iter().map(|t| view! { <option value=t.tag/> }).collect_view()}
+                    </datalist>
+                </form>
+            </div>
+        </div>
     }
 }
 
@@ -260,47 +336,84 @@ fn InventoryCard(id: String) -> impl IntoView {
     });
     let filter = RwSignal::new(String::new());
     view! {
-        <section class="card">
-            <h2>"Inventory"</h2>
-            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
-            {move || inv.get().map(|r| match r {
-                Err(e) => view! { <p class="error">{e.message}</p> }.into_any(),
-                Ok(InventoryResponse { inventory: None }) => view! { <p class="muted">"Not reported yet."</p> }.into_any(),
-                Ok(InventoryResponse { inventory: Some(i) }) => {
-                    let software = i.software.clone();
-                    let total = software.len();
-                    view! {
-                        <p class="muted">"Collected "{util::ago(i.collected_at)}</p>
-                        <dl class="facts">
-                            <dt>"OS"</dt><dd>{i.os_name.clone()}" "{i.os_version.clone()}</dd>
-                            <dt>"Kernel"</dt><dd>{i.kernel.clone()}</dd>
-                            <dt>"CPU"</dt><dd>{i.cpu_model.clone()}" ("{i.cpu_cores}" cores)"</dd>
-                            <dt>"Memory"</dt><dd>{util::bytes(i.mem_total)}</dd>
-                            <dt>"Disks"</dt><dd>{i.disks.iter().map(|d| view! { <div>{d.mount.clone()}" "<span class="muted">{d.fs.clone()}", "{util::bytes(d.total)}</span></div> }).collect_view()}</dd>
-                            <dt>"Network"</dt><dd>{i.interfaces.iter().map(|n| view! {
-                                <div>{n.name.clone()}" "<span class="muted">{n.addrs.join(", ")}{n.mac.clone().map(|m| format!(" ({m})"))}</span></div>
-                            }).collect_view()}</dd>
-                        </dl>
-                        <h3>"Software "<span class="muted">"("{total}")"</span></h3>
-                        <input type="search" placeholder="Filter software" bind:value=filter/>
-                        <div class="scroll">
-                            <table class="plain">
-                                <tbody>
-                                {move || {
-                                    let f = filter.get().to_lowercase();
-                                    software.iter()
-                                        .filter(|s| f.is_empty() || s.name.to_lowercase().contains(&f))
-                                        .take(500)
-                                        .map(|s| view! { <tr><td>{s.name.clone()}</td><td class="muted">{s.version.clone().unwrap_or_default()}</td></tr> })
-                                        .collect_view()
-                                }}
-                                </tbody>
-                            </table>
+        <Suspense fallback=|| view! { <div class="skeleton" style="height:320px"></div> }>
+        {move || inv.get().map(|r| match r {
+            Err(e) => view! { <div class="alert danger"><Icon name="triangle-alert"/><span>{e.message}</span></div> }.into_any(),
+            Ok(InventoryResponse { inventory: None }) => view! {
+                <div class="card"><ui::EmptyState icon="package" title="No inventory yet".into()>"The agent reports it shortly after connecting."</ui::EmptyState></div>
+            }.into_any(),
+            Ok(InventoryResponse { inventory: Some(i) }) => {
+                let software = i.software.clone();
+                let total = software.len();
+                view! {
+                    <div class="grid two">
+                        <div class="card">
+                            <div class="card-header"><div><h2>"Hardware"</h2><p class="desc">{format!("Collected {}", util::ago(i.collected_at))}</p></div></div>
+                            <div class="card-content">
+                                <dl class="kv">
+                                    <dt>"OS"</dt><dd>{i.os_name.clone()}" "{i.os_version.clone()}</dd>
+                                    <dt>"Kernel"</dt><dd class="mono">{i.kernel.clone()}</dd>
+                                    <dt>"CPU"</dt><dd>{i.cpu_model.clone()}<div class="cell-sub">{format!("{} cores, {}", i.cpu_cores, i.arch)}</div></dd>
+                                    <dt>"Memory"</dt><dd>{util::bytes(i.mem_total)}</dd>
+                                </dl>
+                            </div>
                         </div>
-                    }.into_any()
-                }
-            })}
-            </Suspense>
-        </section>
+                        <div class="card">
+                            <div class="card-header"><h2>"Storage and network"</h2></div>
+                            <div class="card-content">
+                                <dl class="kv">
+                                    <dt>"Disks"</dt><dd>{i.disks.iter().map(|d| view! { <div>{d.mount.clone()}" "<span class="muted">{d.fs.clone()}", "{util::bytes(d.total)}</span></div> }).collect_view()}</dd>
+                                    <dt>"Network"</dt><dd>{i.interfaces.iter().map(|n| view! {
+                                        <div>{n.name.clone()}<div class="cell-sub mono">{n.addrs.join(", ")}{n.mac.clone().map(|m| format!(" ({m})"))}</div></div>
+                                    }).collect_view()}</dd>
+                                </dl>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <div class="card-header">
+                            <div><h2>"Software"</h2><p class="desc">{format!("{total} installed packages")}</p></div>
+                            <span class="spacer"></span>
+                            <div class="input-icon" style="width:260px">
+                                <Icon name="search"/>
+                                <input class="input sm" type="search" placeholder="Filter software" bind:value=filter/>
+                            </div>
+                        </div>
+                        <div class="card-content">
+                            <div class="table-wrap" style="max-height:520px">
+                                <table class="compact software">
+                                    <thead><tr><th>"Name"</th><th>"Version"</th></tr></thead>
+                                    <tbody>
+                                    {move || {
+                                        let f = filter.get().to_lowercase();
+                                        software.iter()
+                                            .filter(|s| f.is_empty() || s.name.to_lowercase().contains(&f))
+                                            .take(500)
+                                            .map(|s| view! { <tr><td>{s.name.clone()}</td><td class="mono small muted">{s.version.clone().unwrap_or_default()}</td></tr> })
+                                            .collect_view()
+                                    }}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                }.into_any()
+            }
+        })}
+        </Suspense>
+    }
+}
+
+#[component]
+fn MachineActivity(id: String) -> impl IntoView {
+    let entries = activity::use_audit(format!("limit=100&target={}", api::enc(&id)));
+    view! {
+        {move || match entries.get() {
+            None => view! { <div class="skeleton" style="height:240px"></div> }.into_any(),
+            Some(l) if l.is_empty() => view! {
+                <div class="card"><ui::EmptyState icon="activity" title="No activity".into()>"Nobody opened a session on this machine yet."</ui::EmptyState></div>
+            }.into_any(),
+            Some(l) => view! { <activity::ActivityTable entries=l/> }.into_any(),
+        }}
     }
 }

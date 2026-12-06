@@ -315,6 +315,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .route("/machines/{id}/inventory", get(api::inventory))
         .route("/machines/{id}/tags", put(api::set_tags))
         .route("/tags", get(api::tags))
+        .route("/audit", get(api::audit))
         .route("/tags/{tag}", post(api::tag_machines))
         .route("/machines/{id}/kyber/install", post(desktop::install_kyber))
         // Bearer tokens only (no cookies), so any origin may call the API:

@@ -20,7 +20,9 @@ use crate::paths::{crumbs, join, parent};
 
 use super::{
     auth,
+    icons::Icon,
     machine::{use_id, use_machine},
+    ui,
     util::{self, OsLogin},
     ws::{Sender, Socket},
 };
@@ -385,76 +387,99 @@ pub fn FilesPage() -> impl IntoView {
         })
     };
     view! {
+        <div class="page">
         <div class="page-head">
-            <A href=move || format!("/machines/{}", id.get())>"← "{hostname}</A>
-            <h1>"Files"</h1>
+            <div>
+                <h1>"Files"</h1>
+                <p class="desc">{move || format!("Browse {} as the OS account you sign in with.", hostname())}</p>
+            </div>
+            <span class="spacer"></span>
+            <A href=move || format!("/machines/{}", id.get()) attr:class="btn outline sm"><Icon name="arrow-left"/>"Back to machine"</A>
         </div>
         {move || match phase.get() {
             Phase::Login | Phase::Connecting => view! {
-                <OsLogin machine=id.get_untracked() title="Browse files" error=login_error
-                    busy=Signal::derive(move || phase.get() == Phase::Connecting) on_submit=connect/>
+                <div style="max-width:440px">
+                    <OsLogin machine=id.get_untracked() title="Browse files" error=login_error
+                        busy=Signal::derive(move || phase.get() == Phase::Connecting) on_submit=connect/>
+                </div>
             }.into_any(),
             Phase::Ended(msg) => view! {
-                <div class="card"><p>{msg}</p>
-                    <button class="primary" on:click=move |_| phase.set(Phase::Login)>"Reconnect"</button></div>
+                <div class="alert"><Icon name="wifi-off"/><span style="flex:1">{msg}</span>
+                    <button class="btn sm" on:click=move |_| phase.set(Phase::Login)><Icon name="refresh-cw"/>"Reconnect"</button></div>
             }.into_any(),
             Phase::Open => view! {
-                <section class="toolbar files-bar">
-                    <button class="ghost" title="Up" disabled=move || parent(&path.get(), sep.get()).is_none()
-                        on:click=move |_| if let Some(p) = parent(&path.get_untracked(), sep.get_untracked()) { open_dir(p) }>"↑"</button>
-                    <button class="ghost" on:click=move |_| open_dir(home.get_untracked())>"Home"</button>
+                <div class="path-bar files-bar">
+                    <button class="btn outline sm icon-only" title="Parent folder" aria-label="Parent folder" disabled=move || parent(&path.get(), sep.get()).is_none()
+                        on:click=move |_| if let Some(p) = parent(&path.get_untracked(), sep.get_untracked()) { open_dir(p) }><Icon name="arrow-up"/></button>
+                    <button class="btn outline sm" on:click=move |_| open_dir(home.get_untracked())><Icon name="house"/>"Home"</button>
                     {move || roots.get().into_iter().map(|r| {
                         let r2 = r.clone();
-                        view! { <button class="ghost" on:click=move |_| open_dir(r2.clone())>{r}</button> }
+                        view! { <button class="btn ghost sm mono" on:click=move |_| open_dir(r2.clone())><Icon name="hard-drive"/>{r}</button> }
                     }).collect_view()}
                     <form class="path" on:submit=move |ev: leptos::ev::SubmitEvent| { ev.prevent_default(); open_dir(path_input.get_untracked()) }>
-                        <input bind:value=path_input aria-label="Path" spellcheck="false"/>
+                        <input class="input sm" bind:value=path_input aria-label="Path" spellcheck="false"/>
                     </form>
-                    <button on:click=move |_| reload()>"Refresh"</button>
-                    <button on:click=move |_| start_action("mkdir", String::new())>"New folder"</button>
-                    <label class="button primary">"Upload"
+                    <button class="btn outline sm icon-only" title="Refresh" aria-label="Refresh" on:click=move |_| reload()><Icon name="refresh-cw"/></button>
+                    <button class="btn outline sm" on:click=move |_| start_action("mkdir", String::new())><Icon name="folder-plus"/>"New folder"</button>
+                    <label class="btn sm"><Icon name="upload"/>"Upload"
                         <input type="file" multiple node_ref=upload_ref on:change=upload hidden/>
                     </label>
-                    <label class="check"><input type="checkbox" bind:checked=overwrite/>"Replace existing"</label>
-                </section>
+                    <label class="row small"><input type="checkbox" class="checkbox" bind:checked=overwrite/>"Replace existing"</label>
+                </div>
                 <nav class="crumbs">
-                    {move || crumbs(&path.get(), sep.get()).into_iter().map(|(label, p)| view! {
-                        <button class="link" on:click=move |_| open_dir(p.clone())>{label}</button>
-                    }).collect_view()}
+                    {move || {
+                        let c = crumbs(&path.get(), sep.get());
+                        let n = c.len();
+                        c.into_iter().enumerate().map(|(i, (label, p))| view! {
+                            {(i > 0).then(|| view! { <Icon name="chevron-right" class="sm"/> })}
+                            <button class="btn link small" class:current={i + 1 == n} on:click=move |_| open_dir(p.clone())>{label}</button>
+                        }).collect_view()
+                    }}
                 </nav>
                 {move || action.get().map(|(kind, name)| view! {
                     <form class="card action" on:submit=confirm_action>
-                        {match kind.as_str() {
-                            "delete" => view! { <span>"Delete "<b>{name.clone()}</b>"? This cannot be undone."</span> }.into_any(),
-                            "rename" => view! { <span>"Rename "<b>{name.clone()}</b>" to"</span><input bind:value=action_input autofocus/> }.into_any(),
-                            _ => view! { <span>"New folder"</span><input bind:value=action_input autofocus placeholder="name"/> }.into_any(),
-                        }}
-                        <button class=if kind == "delete" { "danger" } else { "primary" }>{if kind == "delete" { "Delete" } else { "OK" }}</button>
-                        <button type="button" class="ghost" on:click=move |_| action.set(None)>"Cancel"</button>
+                        <div class="card-content row wrap">
+                            {match kind.as_str() {
+                                "delete" => view! { <Icon name="trash-2"/><span>"Delete "<b>{name.clone()}</b>"? This cannot be undone."</span> }.into_any(),
+                                "rename" => view! { <Icon name="pencil"/><span>"Rename "<b>{name.clone()}</b>" to"</span><input class="input sm" style="width:260px" bind:value=action_input autofocus/> }.into_any(),
+                                _ => view! { <Icon name="folder-plus"/><span>"New folder"</span><input class="input sm" style="width:260px" bind:value=action_input autofocus placeholder="name"/> }.into_any(),
+                            }}
+                            <span class="spacer"></span>
+                            <button type="button" class="btn ghost sm" on:click=move |_| action.set(None)>"Cancel"</button>
+                            <button class=if kind == "delete" { "btn destructive sm danger" } else { "btn sm" }>{if kind == "delete" { "Delete" } else { "OK" }}</button>
+                        </div>
                     </form>
                 })}
-                {move || list_error.get().map(|e| view! { <p class="error">{e}</p> })}
+                {move || list_error.get().map(|e| view! { <div class="alert danger error"><Icon name="triangle-alert"/><span>{e}</span></div> })}
                 <Show when=move || !transfers.with(|t| t.is_empty())>
-                    <section class="transfers">
+                    <div class="card transfers">
+                        <div class="card-header" style="align-items:center">
+                            <h3>"Transfers"</h3><span class="spacer"></span>
+                            <button class="btn ghost xs" on:click=move |_| transfers.update(|t| t.retain(|x| x.status.is_none()))>"Clear finished"</button>
+                        </div>
+                        <div class="card-content grid" style="gap:10px">
                         {move || transfers.get().into_iter().take(8).map(|t| {
                             let pct = t.total.filter(|x| *x > 0).map(|x| 100.0 * t.done as f64 / x as f64).unwrap_or(100.0);
+                            let failed = matches!(t.status, Some(Err(_)));
                             view! {
                                 <div class="transfer">
-                                    <span>{if t.upload { "↑ " } else { "↓ " }}{t.name.clone()}</span>
-                                    <div class="bar"><div style:width=format!("{pct:.0}%")></div></div>
-                                    <span class="muted">{match &t.status {
+                                    <Icon name=if t.upload { "upload" } else { "download" } class="sm muted"/>
+                                    <span class="ellipsis">{t.name.clone()}</span>
+                                    <div class="progress thin" class:danger=failed><div style:width=format!("{pct:.0}%")></div></div>
+                                    <span class="small muted">{match &t.status {
                                         None => format!("{} of {}", util::bytes(t.done), util::bytes(t.total.unwrap_or(0))),
-                                        Some(Ok(())) => "done".into(),
+                                        Some(Ok(())) => "Done".into(),
                                         Some(Err(e)) => e.clone(),
                                     }}</span>
                                 </div>
                             }
                         }).collect_view()}
-                        <button class="link" on:click=move |_| transfers.update(|t| t.retain(|x| x.status.is_none()))>"Clear finished"</button>
-                    </section>
+                        </div>
+                    </div>
                 </Show>
+                <div class="table-wrap">
                 <table class="files" class:loading=loading>
-                    <thead><tr><th>"Name"</th><th class="num">"Size"</th><th>"Modified"</th><th></th></tr></thead>
+                    <thead><tr><th>"Name"</th><th class="right">"Size"</th><th class="hide-sm">"Modified"</th><th class="shrink"></th></tr></thead>
                     <tbody>
                         {move || entries.get().into_iter().map(|e| {
                             let is_dir = e.kind == EntryKind::Dir;
@@ -466,14 +491,16 @@ pub fn FilesPage() -> impl IntoView {
                             };
                             view! {
                                 <tr>
-                                    <td><button class="link entry" class:dir=is_dir on:click=open
+                                    <td><button class="file-name entry" class:dir=is_dir on:click=open
                                         title=if is_dir { "Open" } else { "Download" }>
-                                        <span class=format!("icon {:?}", e.kind).to_lowercase()></span>{name}</button></td>
-                                    <td class="num muted">{if is_dir { String::new() } else { util::bytes(e.size) }}</td>
-                                    <td class="muted">{e.modified.map(util::date).unwrap_or_default()}</td>
-                                    <td class="actions">
-                                        <button class="ghost small" on:click=move |_| start_action("rename", n1.clone())>"Rename"</button>
-                                        <button class="ghost small" on:click=move |_| start_action("delete", n2.clone())>"Delete"</button>
+                                        <Icon name=if is_dir { "folder" } else { "file" } class=if is_dir { "dir" } else { "muted" }/>{name}</button></td>
+                                    <td class="right muted small" style="font-variant-numeric:tabular-nums">{if is_dir { String::new() } else { util::bytes(e.size) }}</td>
+                                    <td class="muted small hide-sm">{e.modified.map(util::date).unwrap_or_default()}</td>
+                                    <td class="shrink">
+                                        <div class="row row-actions" style="gap:2px">
+                                            <button class="btn ghost xs" title="Rename" aria-label="Rename" on:click=move |_| start_action("rename", n1.clone())><Icon name="pencil" class="sm"/></button>
+                                            <button class="btn ghost xs" title="Delete" aria-label="Delete" on:click=move |_| start_action("delete", n2.clone())><Icon name="trash-2" class="sm"/></button>
+                                        </div>
                                     </td>
                                 </tr>
                             }
@@ -481,9 +508,11 @@ pub fn FilesPage() -> impl IntoView {
                     </tbody>
                 </table>
                 <Show when=move || !loading.get() && entries.with(|e| e.is_empty())>
-                    <p class="empty">"This folder is empty."</p>
+                    <ui::EmptyState icon="folder-open" title="This folder is empty.".into()>"Upload files or create a folder."</ui::EmptyState>
                 </Show>
+                </div>
             }.into_any(),
         }}
+        </div>
     }
 }

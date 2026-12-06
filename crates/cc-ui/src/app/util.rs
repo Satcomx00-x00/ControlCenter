@@ -144,17 +144,25 @@ pub fn OsLogin(
     let has_user = !username.get_untracked().is_empty();
     view! {
         <form class="card oslogin" on:submit=submit>
-            <h2>{title}</h2>
-            <p class="muted">"Sign in with an account of this machine. Everything runs with that account's rights."</p>
-            <label>"OS username"
-                <input bind:value=username required autocomplete="off" autocapitalize="off" spellcheck="false"
-                    placeholder="user, DOMAIN\\user or user@domain" autofocus=!has_user/>
-            </label>
-            <label>"Password"
-                <input type="password" bind:value=password autocomplete="off" autofocus=has_user/>
-            </label>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            <button class="primary" disabled=busy>{move || if busy.get() { "Connecting…" } else { "Connect" }}</button>
+            <div class="card-header">
+                <div>
+                    <h2>{title}</h2>
+                    <p class="desc">"Sign in with an account of this machine. Everything runs with that account's rights."</p>
+                </div>
+            </div>
+            <div class="card-content grid" style="gap:14px">
+                <div class="field">
+                    <label class="label" for="os-user">"OS username"</label>
+                    <input id="os-user" class="input" bind:value=username required autocomplete="off" autocapitalize="off" spellcheck="false"
+                        placeholder="user, DOMAIN\\user or user@domain" autofocus=!has_user/>
+                </div>
+                <div class="field">
+                    <label class="label" for="os-pass">"Password"</label>
+                    <input id="os-pass" class="input" type="password" bind:value=password autocomplete="off" autofocus=has_user/>
+                </div>
+                {move || error.get().map(|e| view! { <div class="alert danger error"><span>{e}</span></div> })}
+                <button class="btn" disabled=busy>{move || if busy.get() { "Connecting…" } else { "Connect" }}</button>
+            </div>
         </form>
     }
 }
