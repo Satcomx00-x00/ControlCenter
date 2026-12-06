@@ -86,6 +86,15 @@ only the pinned CA, so it never reads the system certificate store.
 - Logs: Linux uses journald (stderr). The Windows service writes `%ProgramData%\cc-agent\logs\agent.log`, rotated at 10 MiB with one older file kept. macOS writes `/Library/Logs/cc-agent.log`.
 - Releases also carry the Tauri desktop builds and a signed Android APK. iOS comes later.
 
+## Operator UI
+
+- **Web UI** (`crates/cc-ui`): Leptos 0.8, client-side rendered, compiled to WebAssembly with trunk. `cc-server`'s build script embeds the built files (pre-gzipped) into the binary, so one file serves the API and a UI of the same version. `ui_dir` in the config serves a folder instead (UI development).
+- Same origin as the API: no CORS needed, bearer token in `sessionStorage` (one tab, gone when it closes), WebSockets authenticate with their first message.
+- Strict Content Security Policy: scripts only from the server plus the SHA-256 of trunk's inline loader (computed at build time), no `eval` except WebAssembly compilation, `connect-src 'self'`, no framing. Hashed asset names are cached for a year; `index.html` is revalidated.
+- **Terminal in pure Rust**: `vt100` keeps the screen state (escape sequences, 256 and true colours, alternate screen, 5000 lines of scrollback), and the UI draws it on a canvas. Key presses become xterm sequences, with application cursor mode, modifiers and function keys. Also: bracketed paste, selection that copies on release, and Ctrl+C that copies when text is selected. A key row (Esc, Tab, sticky Ctrl, arrows) appears on touch screens. No JavaScript terminal.
+- **Desktop**: Connect opens Kyber's web client in a new tab (opened during the click, so popup blockers allow it). In the Tauri desktop app, the native `kyclient` is used when installed, with the web client as fallback.
+- **Apps** (Tauri 2, desktop and Android): set up once with a server link `https://host:port#ca=<sha256>`, shown by `cc-server` (also as a QR code). The app pins that CA itself, so nothing is installed in the OS trust store. Browsers still need the CA installed.
+
 ## Roadmap
 
 1. ✅ Server, agent and protocol, with enrollment and the shell
@@ -94,7 +103,10 @@ only the pinned CA, so it never reads the system certificate store.
 3. ✅ File transfer, inventory, live metrics
 4. ✅ Tags
 5. ✅ Updates and release CI (signed releases, server-relayed self-update, service logging)
-6. Leptos UI, Tauri and Android packaging (a minimal web UI may come earlier)
+6. Operator UI
+   - 6a ✅ Web UI embedded in `cc-server`: machine list (search, filters, tags, bulk tagging), machine page (status, live metrics, inventory, tags, Kyber install), desktop handoff, terminal, file browser
+   - 6b Tauri desktop app (server link with CA pinning, native `kyclient`)
+   - 6c Android app (Tauri mobile, signed APK in releases)
 
 ## Known limits (v1)
 

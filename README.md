@@ -3,7 +3,7 @@
 Remote administration for Windows, Linux and macOS, written in Rust, with remote desktop through
 [Kyber](https://kyber-27201e.gitlab.io/docs/). See [docs/DESIGN.md](docs/DESIGN.md).
 
-Status: **steps 1 to 5 are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics, a searchable inventory, tags, and signed releases with agent self-update. There is no UI yet.
+Status: **steps 1 to 5 and the web UI (6a) are done**: the server, the agent, enrollment, remote shells and file browsing as an OS user, Kyber desktop handoff with automatic controller configuration, live metrics, a searchable inventory, tags, signed releases with agent self-update, and a web UI with a built-in terminal and file browser. Next: the Tauri desktop and Android apps.
 
 ## Quick start (development)
 
@@ -58,6 +58,19 @@ cc-server agent-fetch <version>     # pin the agent version: connected agents up
 Every release file has a `.minisig` signature. Check it with
 `minisign -Vm <file> -P RWTP2Er4DG1fNJ9deIwZkNgnBMxIRgV+LS64gLZ7kiUBXWYUlOLl7KcM`.
 
+## Web UI
+
+`cc-server` serves the operator UI at its root URL. The UI is a Leptos app (`crates/cc-ui`), built with [trunk](https://trunkrs.dev) and embedded into the server binary at build time:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked                # or: mise use "github:trunk-rs/trunk"
+(cd crates/cc-ui && trunk build --release)  # writes crates/cc-ui/dist
+cargo build --release -p cc-server          # embeds dist/ (a placeholder page if it is missing)
+```
+
+For UI work, set `ui_dir = "crates/cc-ui/dist"` in the server config and run `trunk watch --release` in `crates/cc-ui`, so the server serves each new build from disk.
+
 ## Building release agents
 
 Agents are single self-contained files (see [docs/DESIGN.md](docs/DESIGN.md#agent-binaries-no-dependencies)).
@@ -82,6 +95,8 @@ cargo build -p cc-agent --features dev-shell,dev-kyber --target-dir target/devsh
 uv run --with websockets --with pyjwt --with cryptography scripts/e2e_desktop.py . <empty work dir>
 # agent self-update (needs the release secret key and minisign in PATH; see the script header)
 uv run --with psutil scripts/e2e_update.py . <empty work dir>
+# web UI in a real browser (Chromium via Playwright), against a running server and dev-shell agent
+uv run --with playwright scripts/e2e_ui.py https://127.0.0.1:18460 <empty work dir>
 # step 3: inventory + search, live metrics, file sessions (EXPECT_REFUSE=1 AGENT_BIN=<release-like agent>: wrong password refused)
 uv run --with websockets scripts/e2e_step3.py . <empty work dir>
 ```

@@ -9,6 +9,7 @@ mod hub;
 mod kyber_pkg;
 mod oidc;
 mod pki;
+mod ui;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -305,6 +306,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let api = Router::new()
         .route("/login", post(api::login))
         .route("/machines", get(api::machines))
+        .route("/machines/{id}", get(api::machine))
         .route("/logout", post(desktop::logout))
         .route("/machines/{id}/shell", get(api::shell_ws))
         .route("/machines/{id}/connect", post(desktop::connect))
@@ -331,10 +333,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             post(desktop::refresh_connection).layer(CorsLayer::permissive()),
         )
         .nest("/api", api);
-    if let Some(ui) = &config.ui_dir {
-        app =
-            app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
-    }
+    // The embedded UI, or a folder given in the config (UI development).
+    app = match &config.ui_dir {
+        Some(ui) => {
+            app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))))
+        }
+        None => app.fallback(ui::serve),
+    };
     let app = app.layer(TraceLayer::new_for_http()).with_state(state);
 
     tracing::info!(listen = %config.listen, "cc-server listening (https)");

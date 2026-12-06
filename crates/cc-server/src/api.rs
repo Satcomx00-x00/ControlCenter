@@ -163,6 +163,22 @@ pub async fn machines(
     Ok(Json(list))
 }
 
+/// `GET /api/machines/{id}`.
+pub async fn machine(
+    State(state): State<AppState>,
+    _op: Operator,
+    Path(id): Path<AgentId>,
+) -> Result<Json<Machine>, ApiError> {
+    let mut m = state
+        .db
+        .machines()?
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown machine".into()))?;
+    m.online = state.hub.online().await.contains(&m.id);
+    Ok(Json(m))
+}
+
 // ----- terminal -----
 
 pub async fn shell_ws(

@@ -1,0 +1,5 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Hashed file names: cc-server serves them with a one-year cache.
+filehash = true

@@ -1,0 +1,29 @@
+[package]
+name = "cc-ui"
+version = "0.1.1"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+# Everything is wasm-only: on native targets this crate is an empty binary,
+# so `cargo build --workspace` and clippy stay fast.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cc-proto = { path = "../cc-proto" }
+console_error_panic_hook = "0.1.7"
+futures = "0.3.34"
+js-sys = "0.3"
+leptos = { version = "0.8.23", features = ["csr"] }
+leptos_router = "0.8.17"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+uuid = { version = "1.29.3", features = ["js"] }
+vt100 = "0.18.1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+  "Blob", "BlobPropertyBag", "CssStyleDeclaration", "Document", "HtmlElement", "InputEvent", "CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CloseEvent",
+  "DataTransfer", "DomRect", "Element", "File", "FileList", "Headers", "HtmlAnchorElement",
+  "HtmlCanvasElement", "HtmlInputElement", "HtmlTextAreaElement", "KeyboardEvent", "Location",
+  "MessageEvent", "MouseEvent", "Navigator", "Request", "RequestInit", "Response", "ResizeObserver",
+  "ResizeObserverEntry", "Storage", "TextMetrics", "Url", "WebSocket", "WheelEvent", "Window",
+] }

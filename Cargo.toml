@@ -1,3 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/cc-proto", "crates/cc-server", "crates/cc-agent"]
+members = ["crates/cc-proto", "crates/cc-server", "crates/cc-agent", "crates/cc-ui"]
+# cc-ui is a WebAssembly app built with trunk (see crates/cc-ui/README.md).
+default-members = ["crates/cc-proto", "crates/cc-server", "crates/cc-agent"]
+
+[profile.release.package.cc-ui]
+opt-level = "z"
+codegen-units = 1

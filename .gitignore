@@ -2,3 +2,4 @@
 *.db
 cc-server-data/
 cc-server.toml
+crates/cc-ui/dist/
