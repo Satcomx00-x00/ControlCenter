@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "cc-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cc-proto",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "cc-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "minisign-verify",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "cc-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",
