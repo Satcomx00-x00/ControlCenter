@@ -88,3 +88,7 @@ uv run --with websockets scripts/e2e_step3.py . <empty work dir>
 
 `dev-shell` skips the OS credential check. On Unix, an agent running as root still switches to the requested user for file sessions. `dev-kyber` skips the trust-store change and the Kyber service restart.
 Use them only for local tests, never in a release build.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, change and share any part of this software for any noncommercial purpose (personal use, research, education, charities, public institutions). Commercial use of any part needs a separate license from the author.

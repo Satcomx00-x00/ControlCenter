@@ -85,11 +85,12 @@ jobs:
           ext=""; [[ $t == *windows* ]] && ext=".exe"
           mkdir -p dist pkg
           cp "target/$t/release/cc-agent$ext" "pkg/cc-agent$ext"
+          cp LICENSE.md pkg/
           cp "target/$t/release/cc-agent$ext" "dist/update-$t.bin"
           if [[ $t == *windows* ]]; then
-            (cd pkg && 7z a -tzip "../dist/cc-agent-$v-$t.zip" "cc-agent$ext" >/dev/null)
+            (cd pkg && 7z a -tzip "../dist/cc-agent-$v-$t.zip" "cc-agent$ext" LICENSE.md >/dev/null)
           else
-            tar -C pkg -czf "dist/cc-agent-$v-$t.tar.gz" cc-agent
+            tar -C pkg -czf "dist/cc-agent-$v-$t.tar.gz" cc-agent LICENSE.md
           fi
           ls -l dist
       - uses: actions/upload-artifact@v4
@@ -124,7 +125,8 @@ jobs:
         run: |
           v=${{ needs.version.outputs.version }}
           mkdir -p dist
-          tar -C target/${{ matrix.target }}/release -czf "dist/cc-server-$v-${{ matrix.target }}.tar.gz" cc-server
+          cp LICENSE.md target/${{ matrix.target }}/release/
+          tar -C target/${{ matrix.target }}/release -czf "dist/cc-server-$v-${{ matrix.target }}.tar.gz" cc-server LICENSE.md
       - uses: actions/upload-artifact@v4
         with:
           name: server-${{ matrix.target }}
